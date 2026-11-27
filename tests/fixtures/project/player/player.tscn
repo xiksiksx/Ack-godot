@@ -1,0 +1,14 @@
+[gd_scene format=3 uid="uid://bplayerscn1"]
+
+[ext_resource type="Script" uid="uid://bplayer0001" path="res://player/player.gd" id="1_pl"]
+
+[sub_resource type="CircleShape2D" id="CircleShape2D_a1"]
+radius = 8.0
+
+[node name="Player" type="CharacterBody2D" groups=["players"]]
+script = ExtResource("1_pl")
+
+[node name="Shape" type="CollisionShape2D" parent="."]
+shape = SubResource("CircleShape2D_a1")
+
+[node name="Camera" type="Camera2D" parent="."]

@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# ack-doctor: read-only setup health check for a project with ACK. Runs from the project root.
+# Agent-run as .claude/ack/tools/ack-doctor; user-run as <kit>/bin/ack-doctor [project-path] (works with broken links).
+# Prints PROBLEM/FIX/note lines and a final "ready" only when nothing is wrong. Never changes anything.
+set -uo pipefail
+
+BASE='develop'
+BOOT_BRANCH='ack/chore/ack-bootstrap'
+BOOT_MARKER='@ack/bootstrap-done'
+
+root="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "PROBLEM: not inside a git repository"; exit 0; }
+cd "$root"
+
+self="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "${BASH_SOURCE[0]}")"
+script_kit="$(dirname "$(dirname "$self")")"
+problems=0
+problem() { echo "PROBLEM: $1"; [ -n "${2:-}" ] && echo "FIX: $2"; problems=1; }
+
+# Kit location: recorded in .ack/kit.lock; fall back to the kit this script lives in.
+lock_kit=""; lock_mode=""; lock_version=""; lock_profile=""
+if [ -f .ack/kit.lock ]; then
+  lock_kit="$(sed -n 's/^kit=//p' .ack/kit.lock | head -n1)"
+  lock_mode="$(sed -n 's/^mode=//p' .ack/kit.lock | head -n1)"
+  lock_version="$(sed -n 's/^version=//p' .ack/kit.lock | head -n1)"
+  lock_profile="$(sed -n 's/^profile=//p' .ack/kit.lock | head -n1)"
+else
+  problem ".ack/kit.lock missing (ACK not installed here)" "run <kit>/bin/ack-install"
+fi
+
+kit="$script_kit"
+if [ -n "$lock_kit" ] && [ ! -d "$lock_kit/tools" ]; then
+  problem "kit not found at the recorded path: $lock_kit (moved, renamed or deleted)" \
+          "from the kit's new location run: <kit>/bin/ack-link   (mode '${lock_mode:-linked}': re-links this project; copied installs: <kit>/bin/ack-update --from <kit>)"
+elif [ -n "$lock_kit" ] && [ "$(cd "$lock_kit" && pwd -P)" != "$script_kit" ]; then
+  echo "note: this doctor comes from $script_kit but the project records $lock_kit"
+  kit="$lock_kit"
+fi
+
+# Links: every ack-* component of the kit must be linked here and resolve to the kit.
+if [ "$lock_mode" = "linked" ] || [ -z "$lock_mode" ]; then
+  check() { # <project link>
+    if [ -L "$1" ]; then
+      if [ ! -e "$1" ]; then echo "  dangling: $1"
+      elif [ -n "$lock_kit" ] && [ -d "$lock_kit" ]; then
+        t="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1")"
+        case "$t" in "$(cd "$lock_kit" && pwd -P)"/*) ;; *) echo "  wrong target (not in recorded kit): $1 -> $t" ;; esac
+      fi
+    elif [ ! -e "$1" ]; then echo "  missing:  $1"
+    fi
+  }
+  if [ -d "$kit/agents" ]; then
+    out="$( { for f in "$kit"/agents/ack-*.md; do check ".claude/agents/$(basename "$f")"; done
+              for f in "$kit"/skills/ack-*; do check ".claude/skills/$(basename "$f")"; done
+              for f in "$kit"/rules/ack-*.md; do
+                [ "$(basename "$f")" = ack-safety.md ] && [ "$lock_profile" != guest ] && [ "$lock_profile" != incognito ] && continue
+                check ".claude/rules/$(basename "$f")"; done
+              for d in tools hooks templates; do check ".claude/ack/$d"; done; } 2>&1)"
+    if [ -n "$out" ]; then
+      echo "$out"
+      problem "ACK links are missing, dangling or point at another kit (kit moved/missing?)" "run <kit>/bin/ack-link (user), then restart Claude Code"
+    fi
+  fi
+fi
+
+# Hooks registered in Claude Code settings (settings.local.json for linked installs, settings.json for copied).
+hooks_file=.claude/settings.local.json; [ "$lock_mode" = copied ] && hooks_file=.claude/settings.json
+if [ -n "$lock_mode" ]; then
+  for h in ack-git-guard ack-asset-guard; do
+    grep -q "$h.py" "$hooks_file" 2>/dev/null || problem "hook $h is not registered in $hooks_file" "run <kit>/bin/ack-link (user), then restart Claude Code"
+  done
+fi
+
+# Copied installs: every recorded file must exist; edits and kit drift are notes, not problems.
+if [ "$lock_mode" = "copied" ]; then
+  echo "note: copied install from $lock_kit (kit $lock_version)"
+  missing=""; edited=""
+  while IFS= read -r line; do
+    f="${line#sum=*  }"; s="${line#sum=}"; s="${s%%  *}"
+    if [ ! -f "$f" ]; then missing="$missing $f"
+    elif [ "$(shasum -a 256 "$f" | cut -d' ' -f1)" != "$s" ]; then edited="$edited $f"; fi
+  done < <(grep '^sum=' .ack/kit.lock || true)
+  [ -n "$missing" ] && problem "copied ACK files are missing:$missing" "run <kit>/bin/ack-update --from <kit> (user), then restart Claude Code"
+  [ -n "$edited" ] && echo "note: copied files with local edits (ack-update keeps them; --force overwrites):$edited"
+  if [ -d "$lock_kit/agents" ] && [ -f "$lock_kit/VERSION" ] && [ "$(cat "$lock_kit/VERSION")" != "$lock_version" ]; then
+    echo "note: kit is now $(cat "$lock_kit/VERSION"), this copy is $lock_version; run <kit>/bin/ack-update"
+  fi
+fi
+
+# Mode, launch hint and canary.
+if [ -n "$lock_mode" ]; then
+  echo "note: install mode: $lock_mode, profile ${lock_profile:-standard}, kit ${lock_version:-unknown} at ${lock_kit:-?}"
+  if [ "$lock_mode" = "linked" ] && [ -n "$lock_kit" ]; then
+    echo "note: hooks live in .claude/settings.local.json (per clone); start Claude Code from the project root"
+  fi
+  echo "note: canary: ask an ACK agent for its kit version; anything other than ${lock_version:-the lock version} means stale agent files, restart Claude Code"
+fi
+
+# Maintainer mode (kit repo itself) and version bookkeeping.
+if [[ "$(git config --bool ack.maintainer 2>/dev/null || true)" == "true" && -f VERSION && -d tools/hooks \
+      && "$(pwd -P)" == "$script_kit" ]]; then
+  echo "note: kit maintainer mode (kit repo $(cat VERSION)); guardrails stay protected"
+else
+  if [[ ! -f @ack/.kit-version ]]; then
+    echo "note: @ack/.kit-version missing (project not initialised?)"
+  elif [[ -f "$kit/VERSION" && "$(cat @ack/.kit-version)" != "$(cat "$kit/VERSION")" ]]; then
+    echo "note: kit is $(cat "$kit/VERSION"), project expects $(cat @ack/.kit-version); run <kit>/bin/ack-update"
+  fi
+fi
+
+# CLAUDE.md kit block (read-only; <kit>/bin/ack-update rewrites it, user-run).
+if [[ "$lock_profile" != guest && "$lock_profile" != incognito && -f "$kit/templates/CLAUDE.kit-block.md" && -f CLAUDE.md ]]; then
+  case "$(python3 - "$kit/templates/CLAUDE.kit-block.md" CLAUDE.md <<'PY'
+import re, sys
+block = open(sys.argv[1]).read().rstrip("\n")
+m = re.search(r"<!-- kit:begin.*?<!-- kit:end -->", open(sys.argv[2]).read(), re.S)
+print("nomarkers" if not m else "current" if m.group(0) == block else "stale")
+PY
+)" in
+    current) echo "note: CLAUDE.md kit block is current" ;;
+    stale) echo "note: CLAUDE.md kit block is stale; ask the user to run <kit>/bin/ack-update" ;;
+    nomarkers) echo "note: CLAUDE.md has no kit block markers (see templates/CLAUDE.kit-block.md)" ;;
+  esac
+fi
+
+# Bootstrap gate.
+state=missing
+if [[ "$(git config --bool ack.bootstrapWaived 2>/dev/null || true)" == "true" ]]; then state=waived
+elif git cat-file -e "$BASE:$BOOT_MARKER" 2>/dev/null; then state=done; fi
+echo "note: main branch: $("$kit/tools/ack-main-branch")$([[ -n "$(git config --get ack.mainBranch 2>/dev/null || true)" ]] && echo ' (git config ack.mainBranch)' || { grep -q '^mainbranch=' .ack/kit.lock 2>/dev/null && echo ' (.ack/kit.lock)' || echo ' (default; re-run ack-link to detect)'; })"
+current="$(git symbolic-ref --short -q HEAD || echo '(detached)')"
+case "$state" in
+  waived) echo "note: bootstrap gate waived by user" ;;
+  done) ;;
+  missing) problem "bootstrap not merged ('$BOOT_MARKER' not on '$BASE'; current branch: $current)" \
+                   "run /ack-bootstrap, then merge '$BOOT_BRANCH' into '$BASE' (real work must not start before)" ;;
+esac
+
+# Worktrees option and session lock.
+if [[ "$(sed -n 's/^worktrees=//p' .ack/config 2>/dev/null | head -n1 || true)" == "on" ]]; then
+  echo "note: worktrees on (.ack/config); use: ack-git worktree add|list|remove"
+elif [[ -f .ack/session.lock ]]; then
+  echo "note: session lock: $(tr '\n' ' ' < .ack/session.lock) (one checkout = one branch; 'ack-git lock release' frees it)"
+fi
+
+# Lessons file (optional): suggest promoting entries once it grows.
+if [[ -f @ack/local/lessons.md ]] && [[ "$(wc -l < @ack/local/lessons.md)" -gt 20 ]]; then
+  echo "note: @ack/local/lessons.md has over 20 lines; promote repeated lessons to reviewer checks or guards and prune"
+fi
+
+# Architecture topics (optional): drift warnings only, never a problem.
+if compgen -G "@ack/architecture/*.md" >/dev/null && [ -x "$kit/tools/ack-arch" ]; then
+  "$kit/tools/ack-arch" check 2>&1 | sed -n 's/^warn: /note: architecture topic: /p'
+fi
+
+# Plan quality of the current branch (optional): warnings only, never a problem.
+if [ -x "$kit/tools/ack-plan" ]; then
+  "$kit/tools/ack-plan" check 2>/dev/null | sed -n 's/^warn: /note: plan: /p'
+fi
+
+# Godot: project file and a runnable binary for the gate.
+proj="$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import ack_godot as g; print(g.project_root() or "")' "$kit/tools" 2>/dev/null || true)"
+if [ -z "$proj" ] && [ "$(pwd -P)" = "$script_kit" ]; then
+  echo "note: kit repo (no Godot project here)"
+elif [ -z "$proj" ]; then
+  problem "no project.godot in the repo root or one level below" "open the project root, or set: git config ack.godotProject <dir> (user)"
+else
+  echo "note: Godot project: $proj"
+  gb="${GODOT:-$(git config --get ack.godot 2>/dev/null || true)}"
+  if [ -n "$gb" ] && { [ -x "$gb" ] || command -v "$gb" >/dev/null 2>&1; }; then echo "note: Godot binary: $gb"
+  elif command -v godot4 >/dev/null 2>&1; then echo "note: Godot binary: $(command -v godot4)"
+  elif command -v godot >/dev/null 2>&1; then echo "note: Godot binary: $(command -v godot)"
+  else echo "note: Godot binary not found: the gate (ack-godot-check) will SKIP. User: git config ack.godot /path/to/godot"; fi
+fi
+
+[[ $problems -eq 0 ]] && echo "ready"
+exit 0

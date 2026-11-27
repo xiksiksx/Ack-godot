@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""ack-godot-check: the Godot verification gate (headless, no open editor needed).
+
+Usage:
+  ack-godot-check [--changed] [--base <b>]   default: import, then load the .gd/.tscn/.tres changed vs the plan base
+  ack-godot-check --all                      load every .gd/.tscn/.tres of the project (addons/ excluded)
+  ack-godot-check <path>...                  load these files (file paths or res:// paths)
+  ack-godot-check begin                      record the current errors as baseline B (.ack/godot-baseline.txt)
+Options: --no-import (skip `--import`), --no-instantiate (load scenes without instantiating), --tests (also run
+         GUT / gdUnit4 when installed), --timeout <s> (per Godot run, default 300).
+
+Steps: (1) `godot --headless --path <project> --import` (re-imports changed assets, refreshes the class cache);
+(2) loads each file through tools/godot/ack_load_check.gd (scripts compile, scenes load and instantiate);
+(3) optional tests. Errors are the engine's `ERROR:` / `SCRIPT ERROR:` / `Parse Error` / `USER ERROR:` lines
+plus ACK-FAIL lines. With a baseline (from `begin`), errors already in it are reported as pre-existing and do not fail.
+Prints the new error lines and one final line: PASS / FAIL / SKIP. Exit 0 = PASS, 1 = FAIL, 2 = SKIP (no Godot).
+Godot binary: $GODOT, git config ack.godot, then godot4 / godot on PATH. Full log: .ack/godot-check.log.
+Report a PASS as "loads and compiles, not play-tested"."""
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import ack_godot as g  # noqa: E402
+
+TOOLS = os.path.dirname(os.path.realpath(__file__))
+LOADER = os.path.join(TOOLS, "godot", "ack_load_check.gd")
+ERR_RE = re.compile(r"^\s*(?:ERROR:|SCRIPT ERROR:|USER ERROR:|USER SCRIPT ERROR:|Parse Error:|ACK-FAIL\b)|Failed loading resource")
+CHECK_EXT = (".gd", ".tscn", ".tres")
+ADDR_RE = re.compile(r"0x[0-9a-fA-F]+|\(\d+ms\)")
+
+
+def die(msg, code=1):
+    print("ack-godot-check: " + msg, file=sys.stderr)
+    sys.exit(code)
+
+
+def git(*a):
+    return subprocess.run(["git", *a], capture_output=True, text=True)
+
+
+def godot_bin():
+    cand = [os.environ.get("GODOT", ""), git("config", "--get", "ack.godot").stdout.strip()]
+    for c in cand:
+        if c and (os.path.isfile(c) or shutil.which(c)):
+            return shutil.which(c) or c
+    for c in ("godot4", "godot", "godot-4", "Godot"):
+        if shutil.which(c):
+            return shutil.which(c)
+    return None
+
+
+def plan_base():
+    r = subprocess.run([os.path.join(TOOLS, "ack-plan"), "base"], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else "develop"
+
+
+def changed(base, root):
+    top = g.git_top()
+    files = set()
+    if git("rev-parse", "--verify", "-q", base).returncode == 0:
+        files |= set(git("diff", "--name-only", "--diff-filter=AMR", base + "...HEAD").stdout.splitlines())
+    files |= set(git("diff", "--name-only", "--diff-filter=AMR", "HEAD").stdout.splitlines())
+    files |= set(git("ls-files", "--others", "--exclude-standard").stdout.splitlines())
+    out = []
+    for f in sorted(files):
+        p = os.path.join(top, f)
+        if f.endswith(CHECK_EXT) and os.path.isfile(p) and os.path.realpath(p).startswith(root + os.sep):
+            out.append(g.to_res(p, root))
+    return out
+
+
+def run(cmd, log, timeout):
+    log.write("$ " + " ".join(cmd) + "\n")
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        log.write("TIMEOUT\n")
+        return 124, ["ERROR: ack-godot-check: timeout after %ss: %s" % (timeout, " ".join(cmd[1:4]))]
+    text = (r.stdout or "") + "\n" + (r.stderr or "")
+    log.write(text + "\nexit %d\n" % r.returncode)
+    return r.returncode, text.splitlines()
+
+
+def errors(lines):
+    out = []
+    for i, ln in enumerate(lines):
+        if ERR_RE.search(ln):
+            nxt = lines[i + 1].strip() if i + 1 < len(lines) and lines[i + 1].strip().startswith("at:") else ""
+            out.append((ln.strip() + ("  " + nxt if nxt else "")).strip())
+    return out
+
+
+def signature(line):
+    return ADDR_RE.sub("", line)
+
+
+def test_cmd(godot, root):
+    custom = git("config", "--get", "ack.godotTest").stdout.strip()
+    if custom:
+        return [godot, "--headless", "--path", root] + custom.split()
+    if os.path.isfile(os.path.join(root, "addons", "gut", "gut_cmdln.gd")):
+        return [godot, "--headless", "--path", root, "-s", "res://addons/gut/gut_cmdln.gd", "-gexit"]
+    if os.path.isfile(os.path.join(root, "addons", "gdUnit4", "bin", "GdUnitCmdTool.gd")):
+        tdir = "res://test" if os.path.isdir(os.path.join(root, "test")) else "res://tests"
+        return [godot, "--headless", "--path", root, "-s", "res://addons/gdUnit4/bin/GdUnitCmdTool.gd",
+                "--ignoreHeadlessMode", "-a", tdir]
+    return None
+
+
+def main(argv):
+    if argv and argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    mode, base, paths = "changed", None, []
+    do_import, instantiate, tests, timeout = True, True, False, 300
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "begin" and i == 0:
+            mode = "begin"
+        elif a == "--changed":
+            mode = "changed"
+        elif a == "--all":
+            mode = "all"
+        elif a == "--base" and i + 1 < len(argv):
+            base = argv[i + 1]
+            i += 1
+        elif a == "--no-import":
+            do_import = False
+        elif a == "--no-instantiate":
+            instantiate = False
+        elif a == "--tests":
+            tests = True
+        elif a == "--timeout" and i + 1 < len(argv):
+            timeout = int(argv[i + 1])
+            i += 1
+        elif a.startswith("-"):
+            die("unknown option " + a)
+        else:
+            mode = "paths"
+            paths.append(a)
+        i += 1
+
+    root = g.project_root()
+    if not root:
+        die("no project.godot in the repo root or one level below (git config ack.godotProject <dir> sets it)")
+    godot = godot_bin()
+    if not godot:
+        print("SKIP ack-godot-check: Godot binary not found. Set GODOT=/path/to/godot or `git config ack.godot <path>` (user), "
+              "or put godot4/godot on PATH. Nothing was verified.")
+        return 2
+
+    if mode in ("all", "begin"):
+        files = [g.to_res(p, root) for p in g.iter_project_files(root, CHECK_EXT, skip_addons=True)]
+    elif mode == "paths":
+        files = [g.to_res(p, root) for p in paths]
+    else:
+        files = changed(base or plan_base(), root)
+
+    top = g.git_top()
+    state = os.path.join(top, ".ack")
+    os.makedirs(state, exist_ok=True)
+    # The loader must be reachable as res://; .godot/ is the engine's own cache dir (never committed).
+    ack_dir = os.path.join(root, ".godot", "ack")
+    os.makedirs(ack_dir, exist_ok=True)
+    shutil.copyfile(LOADER, os.path.join(ack_dir, "ack_load_check.gd"))
+
+    errs = []
+    with open(os.path.join(state, "godot-check.log"), "w", encoding="utf-8") as log:
+        if do_import:
+            rc, lines = run([godot, "--headless", "--path", root, "--import"], log, timeout)
+            errs += errors(lines)
+            if rc not in (0,) and not errors(lines):
+                errs.append("ERROR: ack-godot-check: `godot --import` exited %d (see .ack/godot-check.log)" % rc)
+        if files:
+            cmd = [godot, "--headless", "--path", root, "--script", "res://.godot/ack/ack_load_check.gd", "--"]
+            cmd += (["--no-instantiate"] if not instantiate else []) + files
+            rc, lines = run(cmd, log, timeout)
+            errs += errors(lines)
+            if not any(ln.startswith("ACK-DONE") for ln in lines):
+                errs.append("ERROR: ack-godot-check: the load check did not finish (exit %d; see .ack/godot-check.log)" % rc)
+        if tests:
+            tc = test_cmd(godot, root)
+            if tc:
+                rc, lines = run(tc, log, timeout)
+                if rc != 0:
+                    errs += errors(lines) or ["ERROR: ack-godot-check: tests failed (exit %d; see .ack/godot-check.log)" % rc]
+            else:
+                print("note: --tests: no GUT or gdUnit4 found (git config ack.godotTest '<godot args>' sets a custom runner)")
+
+    baseline_file = os.path.join(state, "godot-baseline.txt")
+    if mode == "begin":
+        with open(baseline_file, "w", encoding="utf-8") as f:
+            f.write("\n".join(sorted(set(signature(e) for e in errs))) + ("\n" if errs else ""))
+        print("baseline B=%d error line(s) recorded in .ack/godot-baseline.txt (%d file(s) loaded)" % (len(set(map(signature, errs))), len(files)))
+        return 0
+
+    baseline = set()
+    if os.path.isfile(baseline_file):
+        with open(baseline_file, encoding="utf-8") as f:
+            baseline = set(ln.rstrip("\n") for ln in f if ln.strip())
+    new = [e for e in errs if signature(e) not in baseline]
+    old = [e for e in errs if signature(e) in baseline]
+    seen = set()
+    for e in new:
+        if e not in seen:
+            print(e)
+            seen.add(e)
+    if old:
+        print("note: %d pre-existing error line(s) from the baseline (not caused by this change); first: %s" % (len(old), old[0]))
+    scope = "%d file(s) loaded%s%s" % (len(files), ", import" if do_import else "", ", tests" if tests else "")
+    if new:
+        print("FAIL ack-godot-check: %d new error line(s); %s" % (len(seen), scope))
+        return 1
+    print("PASS ack-godot-check: %s; B=%d" % (scope, len(baseline)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

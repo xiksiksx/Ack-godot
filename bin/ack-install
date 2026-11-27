@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# ack-install: deterministic part of the bootstrap for a Godot project. USER-RUN ONLY (run from the project root).
+# Lives in bin/, deliberately not in tools/, so it is never linked into a project or reachable by agents.
+#
+# Usage:
+#   <kit>/bin/ack-install [--standard|--guest|--incognito] [--copy|--link] [<kit-path>]
+#
+# Profiles (see ack-link): standard (default); guest = ack-* files next to existing Claude Code files, CLAUDE.md
+# untouched, safety rules via .claude/rules/ack-safety.md; incognito = guest with nothing committed, no
+# develop/branch steps, bootstrap gate waived. When existing Claude Code files are found and no profile is given,
+# a terminal run asks which to use.
+#
+# Does, in order (idempotent, never overwrites existing files):
+#   0. offers `git init` when there is no repository, and an initial commit on develop when the repo has no commits (asks)
+#   0b. offers to create a local develop from the main branch/origin/develop when commits exist but develop does not
+#   0c. adds the Godot cache (.godot/) to .gitignore when no ignore rule covers it (asks)
+#   1. ack-link                                   links, .git/info/exclude, hooks in settings, .ack/kit.lock
+#   2. creates ack/chore/ack-bootstrap from develop (only when currently on develop)
+#   3. copies templates: CLAUDE.md, @ack/{ARCHITECTURE,DECISIONS}.md, @ack/plans/agentic-configuration.plan.md,
+#      with deterministic placeholders filled ({{godot_version}}, {{kit_version}}, {{kit_block}}, {{project_dir}}).
+#      Judgement placeholders and instruction comment blocks stay for `/ack-bootstrap`.
+#   4. ack-update                                 kit block + @ack/.kit-version
+set -euo pipefail
+
+profile=""
+for a in "$@"; do case "$a" in --standard|--guest|--incognito) profile="${a#--}" ;; esac; done
+
+find_project() { # prints the directory of project.godot: . or one level below
+  [ -f project.godot ] && { echo .; return; }
+  for d in */; do [ -f "${d}project.godot" ] && { echo "${d%/}"; return; }; done
+  echo ""
+}
+
+if ! root="$(git rev-parse --show-toplevel 2>/dev/null)"; then
+  [ -n "$(find_project)" ] || { echo "ack-install: not a git repository and no project.godot here; cd to the project root" >&2; exit 1; }
+  echo "ack-install: $PWD is not a git repository."
+  if [ -t 0 ]; then read -r -p "Run 'git init' here (the initial commit on develop follows)? [y/N] " ans; else ans=n; fi
+  case "$ans" in
+    y|Y|yes) git init -q -b develop 2>/dev/null || { git init -q && git symbolic-ref HEAD refs/heads/develop; }
+             echo "git      initialized (HEAD -> develop)"
+             root="$(git rev-parse --show-toplevel)" ;;
+    *) echo "aborted. Run 'git init' yourself, then re-run." >&2; exit 1 ;;
+  esac
+fi
+cd "$root"
+proj="$(find_project)"
+[ -n "$proj" ] || echo "ack-install: warning: no project.godot in the repo root or one level below (set git config ack.godotProject <dir> later)" >&2
+[ -n "$proj" ] && [ "$proj" != . ] && git config ack.godotProject "$proj" && echo "config   ack.godotProject=$proj"
+
+if [ -z "$profile" ]; then profile="$(sed -n 's/^profile=//p' .ack/kit.lock 2>/dev/null | head -n1 || true)"; fi
+if [ -z "$profile" ]; then
+  existing=""
+  for d in agents skills rules; do
+    [ -d ".claude/$d" ] && [ -n "$(ls -A ".claude/$d" 2>/dev/null | grep -v '^ack-' || true)" ] && existing="$existing .claude/$d"
+  done
+  for f in CLAUDE.md .claude/CLAUDE.md; do [ -f "$f" ] && existing="$existing $f"; done
+  if [ -n "$existing" ] && [ -t 0 ]; then
+    echo "ack-install: existing Claude Code files found:$existing"
+    echo "  standard  - ack-* files plus a CLAUDE.md kit block and bootstrap (existing CLAUDE.md content is kept)"
+    echo "  guest     - ack-* files only, safety rules via .claude/rules/ack-safety.md; CLAUDE.md untouched, committed"
+    echo "  incognito - like guest, but nothing is committed (everything in .git/info/exclude)"
+    read -r -p "Install profile [standard/guest/incognito] (default standard): " ans
+    case "$ans" in guest|incognito) profile="$ans" ;; *) profile=standard ;; esac
+  elif [ -n "$existing" ]; then
+    echo "ack-install: existing Claude Code files found:$existing; using standard (pass --guest or --incognito to change)"
+  fi
+fi
+profile="${profile:-standard}"
+case "$profile" in guest|incognito) pass=("--$profile") ;; *) pass=(--standard) ;; esac
+
+self="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "${BASH_SOURCE[0]}")"
+bin="$(dirname "$self")"
+. "$bin/ack-main-branch.sh"
+main_branch="$(detect_main_branch)"
+export ACK_MAIN_BRANCH="$main_branch"
+
+# The Godot cache must never be committed.
+if [ "$profile" != incognito ] && [ -n "$proj" ]; then
+  probe="$proj/.godot/ack-probe"; [ "$proj" = . ] && probe=".godot/ack-probe"
+  if ! git check-ignore -q "$probe"; then
+    echo "ack-install: .godot/ (Godot's editor cache) is not ignored."
+    if [ -t 0 ]; then read -r -p "Append '.godot/' to .gitignore? [Y/n] " ans; else ans=y; fi
+    case "$ans" in n|N|no) echo "skipped  .gitignore (commit .godot/ at your own risk)" ;;
+      *) printf '\n# Godot 4 editor cache\n.godot/\n' >> .gitignore; echo "updated  .gitignore (+.godot/)" ;; esac
+  fi
+fi
+
+if [ "$profile" != incognito ] && ! git rev-parse --verify -q HEAD >/dev/null; then
+  paths=()
+  for p in .gitignore .gitattributes "$proj"; do [ -n "$p" ] && [ -e "$p" ] && paths+=("$p"); done
+  echo "ack-install: this repository has no commits yet; the task branch needs 'develop' to exist."
+  echo "Would create branch 'develop' and commit only: ${paths[*]:-(nothing found)}  (not the kit links or generated docs)"
+  if [ -t 0 ] && [ ${#paths[@]} -gt 0 ]; then read -r -p "Create the initial commit on develop now? [y/N] " ans; else ans=n; fi
+  case "$ans" in
+    y|Y|yes)
+      git checkout -q -b develop 2>/dev/null || git symbolic-ref HEAD refs/heads/develop
+      git add -- "${paths[@]}"
+      git commit -q -m "chore: initial Godot project"
+      echo "commit   initial Godot project on develop" ;;
+    *)
+      echo "aborted. Do it yourself, then re-run:" >&2
+      echo "  git checkout -b develop && git add ${paths[*]:-.} && git commit -m \"chore: initial Godot project\"" >&2
+      exit 1 ;;
+  esac
+fi
+
+if [ "$profile" != incognito ] && ! git show-ref --verify -q refs/heads/develop; then
+  cur="$(git branch --show-current)"
+  if git show-ref --verify -q refs/remotes/origin/develop; then base="origin/develop"; else base="${cur:-HEAD}"; fi
+  echo "ack-install: no local 'develop' branch (on '${cur:-detached HEAD}'); the task branch is created from it."
+  echo "Would run: git branch develop $base$([ "$cur" = "$main_branch" ] && echo ' && git checkout develop')   (no files are changed or committed)"
+  if [ -t 0 ]; then read -r -p "Create 'develop' now? [y/N] " ans; else ans=n; fi
+  case "$ans" in
+    y|Y|yes)
+      git branch develop "$base"; echo "branch   created develop from $base"
+      [ "$cur" = "$main_branch" ] && git checkout -q develop && echo "branch   switched to develop" ;;
+    *) echo "aborted. Create it yourself, then re-run:  git branch develop $base" >&2; exit 1 ;;
+  esac
+fi
+
+"$bin/ack-link" "$@" "${pass[@]}"
+kit="$(sed -n 's/^kit=//p' .ack/kit.lock | head -n1)"
+tpl="$kit/templates"
+
+branch="$(git branch --show-current)"
+if [ "$profile" = incognito ]; then
+  echo "branch   incognito: staying on ${branch:-detached HEAD}"
+  git config ack.bootstrapWaived true && echo "config   ack.bootstrapWaived=true (nothing may be committed, so no bootstrap marker)"
+elif [ "$branch" = "develop" ]; then
+  "$kit/tools/ack-git" branch chore/ack-bootstrap
+elif [ "$branch" = "$main_branch" ]; then
+  echo "ack-install: on $main_branch; switch to develop (or a task branch) first" >&2; exit 1
+else
+  echo "branch   staying on $branch"
+fi
+
+godot_version=""
+if [ -n "$proj" ]; then
+  godot_version="$(sed -n 's/^config\/features=PackedStringArray(\"\([0-9.]*\)\".*/\1/p' "$proj/project.godot" | head -n1)"
+fi
+kit_version="$(cat "$kit/VERSION" 2>/dev/null || echo unknown)"
+
+python3 - "$tpl" "$godot_version" "$kit_version" "$profile" "${proj:-.}" <<'PY'
+import os, sys
+tpl, godot, kit_version, profile, proj = sys.argv[1:6]
+block = open(os.path.join(tpl, "CLAUDE.kit-block.md")).read().rstrip("\n")
+subs = {"{{kit_version}}": kit_version, "{{kit_block}}": block, "{{project_dir}}": proj}
+if godot:
+    subs["{{godot_version}}"] = godot
+targets = [
+    *([] if profile != "standard" else [("CLAUDE.md.tmpl", "CLAUDE.md")]),
+    ("ARCHITECTURE.md.tmpl", "@ack/ARCHITECTURE.md"),
+    ("DECISIONS.md.tmpl", "@ack/DECISIONS.md"),
+    ("agentic-configuration.plan.md.tmpl", "@ack/plans/agentic-configuration.plan.md"),
+]
+for src, dst in targets:
+    if os.path.exists(dst):
+        if dst == "CLAUDE.md" and "<!-- kit:begin" not in open(dst).read():
+            with open(dst, "a") as f:
+                f.write("\n\n" + block + "\n")
+            print(f"updated  {dst} (kept your content, appended the kit block)")
+        else:
+            print(f"exists   {dst} (kept)")
+        continue
+    text = open(os.path.join(tpl, src)).read()
+    for k, v in subs.items():
+        text = text.replace(k, v)
+    os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
+    open(dst, "w").write(text)
+    print(f"created  {dst}")
+PY
+
+"$bin/ack-update"
+
+echo "--- left for /ack-bootstrap ---"
+grep -n '{{[a-z_]*}}\|INSTRUCTIONS FOR THE AGENT\|Populate from preflight' CLAUDE.md @ack/*.md @ack/plans/agentic-configuration.plan.md 2>/dev/null || echo "nothing"
+echo
+if [ "$profile" = incognito ]; then
+  echo "NEXT: incognito install, nothing to commit. Start 'claude' in the project root and run /ack-bootstrap."
+else
+  echo "NEXT: start 'claude' in the project root, run /ack-bootstrap, then merge ack/chore/ack-bootstrap into develop BEFORE other work."
+  echo "      (ack-git refuses real work until the bootstrap marker is on develop; check with: .claude/ack/tools/ack-doctor)"
+fi
+echo "Godot gate: ack-godot-check needs a Godot 4 binary: export GODOT=/path/to/godot  or  git config ack.godot /path/to/godot"

@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""ack-arch: architecture topic files (@ack/architecture/<topic>.md). Read-only except `index --write`.
+  index [--write]      print (or write into @ack/ARCHITECTURE.md) the generated Topics block
+  check [--threshold N] warn about topics that look stale (never fails; warnings only)"""
+import os
+import re
+import subprocess
+import sys
+
+TOPICS = "@ack/architecture"
+ARCH = "@ack/ARCHITECTURE.md"
+BEGIN = "<!-- ack:topics:begin -->"
+END = "<!-- ack:topics:end -->"
+REQUIRED = ("summary", "read-when", "anchors", "last-verified")
+MAX_LINES = 80
+DEFAULT_THRESHOLD = 5
+
+
+def die(msg):
+    print("ack-arch: " + msg, file=sys.stderr)
+    sys.exit(1)
+
+
+def git(*args):
+    r = subprocess.run(["git", *args], capture_output=True, text=True)
+    return r.returncode, r.stdout.strip()
+
+
+def top():
+    rc, out = git("rev-parse", "--show-toplevel")
+    if rc != 0:
+        die("not inside a git repository")
+    return out
+
+
+def unquote(v):
+    v = v.strip()
+    if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+        return v[1:-1]
+    return v
+
+
+def parse(path):
+    """Front matter of a topic: scalars, inline lists [a, b] and block lists ('- item')."""
+    with open(path, encoding="utf-8") as f:
+        lines = f.read().split("\n")
+    meta = {}
+    if not lines or lines[0].strip() != "---":
+        return meta, len(lines)
+    key = None
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        m = re.match(r"^([A-Za-z][\w-]*):\s*(.*)$", line)
+        if m:
+            key, val = m.group(1), m.group(2).strip()
+            if val.startswith("[") and val.endswith("]"):
+                meta[key] = [unquote(x) for x in val[1:-1].split(",") if x.strip()]
+            elif val == "":
+                meta[key] = []
+            else:
+                meta[key] = unquote(val)
+        elif key and re.match(r"^\s+-\s+", line) and isinstance(meta.get(key), list):
+            meta[key].append(unquote(re.sub(r"^\s+-\s+", "", line)))
+    return meta, len(lines)
+
+
+def topics(root):
+    d = os.path.join(root, TOPICS)
+    if not os.path.isdir(d):
+        return []
+    return [(n[:-3], os.path.join(d, n)) for n in sorted(os.listdir(d)) if n.endswith(".md")]
+
+
+def block(root):
+    rows = []
+    for name, path in topics(root):
+        meta, _ = parse(path)
+        summary = meta.get("summary") or "TODO: summary"
+        read_when = meta.get("read-when") or "TODO: read-when"
+        rows.append("- `%s` (`%s/%s.md`): %s Read when: %s" % (name, TOPICS, name, summary.rstrip("."), read_when))
+    return "\n".join(rows) if rows else "_No topics yet._"
+
+
+def cmd_index(args):
+    write = "--write" in args
+    if [a for a in args if a != "--write"]:
+        die("usage: ack-arch index [--write]")
+    root = top()
+    text = block(root)
+    if not write:
+        print(text)
+        return
+    path = os.path.join(root, ARCH)
+    if not os.path.exists(path):
+        die(ARCH + " not found")
+    with open(path, encoding="utf-8") as f:
+        src = f.read()
+    if BEGIN not in src or END not in src or src.index(BEGIN) > src.index(END):
+        die("%s has no '%s' ... '%s' markers; add them under a '## Topics' heading" % (ARCH, BEGIN, END))
+    head, rest = src.split(BEGIN, 1)
+    tail = rest.split(END, 1)[1]
+    new = head + BEGIN + "\n" + text + "\n" + END + tail
+    if new == src:
+        print("%s: topics block already up to date" % ARCH)
+        return
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(new)
+    print("%s: topics block updated (%d topic(s))" % (ARCH, len(topics(root))))
+
+
+def is_path(anchor):
+    return "/" in anchor or re.search(r"\.[A-Za-z0-9]{1,8}$", anchor) is not None
+
+
+def commits_since(verified, paths):
+    if not paths:
+        return 0
+    rc, _ = git("rev-parse", "--verify", "--quiet", verified + "^{commit}")
+    if rc == 0:
+        spec = [verified + "..HEAD"]
+    elif re.match(r"^\d{4}-\d{2}-\d{2}$", verified):
+        spec = ["--since=" + verified]
+    else:
+        return None
+    rc, out = git("log", "--oneline", *spec, "--", *paths)
+    return len(out.splitlines()) if rc == 0 else None
+
+
+def cmd_check(args):
+    threshold = DEFAULT_THRESHOLD
+    if args:
+        if len(args) == 2 and args[0] == "--threshold" and args[1].isdigit():
+            threshold = int(args[1])
+        else:
+            die("usage: ack-arch check [--threshold N]")
+    root = top()
+    os.chdir(root)
+    found = topics(root)
+    if not found:
+        print("no architecture topics (optional); nothing to check")
+        return
+    warnings = 0
+
+    def warn(topic, msg):
+        nonlocal warnings
+        warnings += 1
+        print("warn: %s: %s" % (topic, msg))
+
+    for name, path in found:
+        meta, nlines = parse(path)
+        for k in REQUIRED:
+            if not meta.get(k):
+                warn(name, "front matter '%s' missing or empty" % k)
+        if nlines > MAX_LINES:
+            warn(name, "%d lines (target at most %d); consider tightening or splitting" % (nlines, MAX_LINES))
+        paths = []
+        for anchor in meta.get("anchors") or []:
+            if is_path(anchor):
+                if os.path.exists(anchor):
+                    paths.append(anchor)
+                else:
+                    warn(name, "anchor path missing: %s" % anchor)
+            else:
+                rc, out = git("grep", "-l", "-w", "-e", anchor)
+                if rc != 0 or not out:
+                    warn(name, "anchor type not found: %s" % anchor)
+        verified = str(meta.get("last-verified") or "")
+        if verified and not verified.startswith("<"):
+            n = commits_since(verified, paths)
+            if n is None:
+                warn(name, "last-verified '%s' is neither a known commit nor a YYYY-MM-DD date" % verified)
+            elif n >= threshold:
+                warn(name, "stale? %d commit(s) touched its anchors since %s; re-verify (/ack-arch-audit)" % (n, verified))
+    arch = os.path.join(root, ARCH)
+    if os.path.exists(arch):
+        with open(arch, encoding="utf-8") as f:
+            src = f.read()
+        if BEGIN in src and END in src:
+            current = src.split(BEGIN, 1)[1].split(END, 1)[0].strip("\n")
+            if current != block(root):
+                warn("index", "Topics block in %s is out of date; run `ack-arch index --write`" % ARCH)
+        else:
+            warn("index", "%s has no Topics markers; add them and run `ack-arch index --write`" % ARCH)
+    print("%d topic(s) checked, %d warning(s)" % (len(found), warnings))
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
+        print(__doc__)
+        return
+    cmd, args = sys.argv[1], sys.argv[2:]
+    if cmd == "index":
+        cmd_index(args)
+    elif cmd == "check":
+        cmd_check(args)
+    else:
+        die("unknown command '%s' (index|check)" % cmd)
+
+
+if __name__ == "__main__":
+    main()

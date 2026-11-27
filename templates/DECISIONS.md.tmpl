@@ -1,0 +1,42 @@
+<!--
+INSTRUCTIONS FOR THE AGENT (delete this whole comment block once the file is populated).
+
+Purpose: DECISIONS.md is the durable log of choices that are not obvious from the code: what was decided, why, and
+what it rules out. It prevents agents from re-litigating or silently reversing past choices. Structure and
+current state go to ARCHITECTURE.md; rules go to CLAUDE.md; task status goes to plans/.
+
+Evidence sources (read-only; harvest, then ask the user to confirm):
+1. The interview answers from `/ack-bootstrap`: every stated preference or constraint (test policy, canonical
+   versions, forbidden areas, git model, model choices) is a decision. Quote the user's wording in the reason.
+2. Git history via `.claude/ack/tools/ack-git log` (messages that say why, reverts, renames, large deletions), branch names,
+   and tags. Never rewrite history.
+3. Project files: `project.godot` (read only: rendering method, physics engine, autoloads, enabled plugins, settings
+   that differ from defaults), `addons/` (why these plugins), `export_presets.cfg` (target platforms), folder
+   versioning schemes.
+4. Existing prose: README, docs, `CLAUDE.md`, `AGENTS.md`, and code comments marked
+   `NOTE`, `HACK`, `WHY`, `TODO`, `FIXME`, `DEPRECATED`.
+5. The kit itself: the adopted kit version and the choices it implies.
+
+What qualifies: a choice with a plausible alternative (library, pattern, tool, policy, scope cut, naming scheme, canonical
+version). What does not: facts derivable from code, tasks, and one-off bug fixes.
+
+Entry format (append-only, numbered, newest last; supersede by adding a new entry that names the old one, never
+edit history):
+`N. **Short title (YYYY-MM-DD).** Decision in one sentence. Why (2 to 3 sentences, with evidence: path, commit, or
+user quote). Consequences / rejected alternatives.`
+- Tag entries inferred from evidence but not confirmed by the user with "(inferred, confirm)", then ask the user
+  to confirm or correct them at the end of the interview, one question at a time.
+- Do not invent reasons. If the reason is unknown, write "Reason unknown" and ask.
+
+Seed entries:
+- #1: adoption of ACK for Godot (kit version from `@ack/.kit-version`): linked or copied install, `ack-git` and
+  PreToolUse hooks as mistake guards (not sandboxes), headless `ack-godot-check` as the gate instead of an editor
+  connection, per-branch plans in `@ack/plans/`.
+- Then one entry per confirmed decision from the sources above, most structural first.
+
+Quality bar: 5 to 15 entries at bootstrap, each self-contained (readable without the others). Never overwrite an
+existing DECISIONS.md: append new entries and show the diff to the user.
+-->
+# Decisions
+
+1. **<Title> (<YYYY-MM-DD>).** <Decision.> <Why.> <Consequences.>

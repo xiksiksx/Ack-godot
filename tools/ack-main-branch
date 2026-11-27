@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# ack-main-branch: print the project's main branch (never a base or integration target).
+# Source: git config ack.mainBranch > mainbranch= in .ack/kit.lock (recorded by bin/ack-link) > main.
+# Usage: ack-main-branch            print the name
+#        ack-main-branch --is <b>   exit 0 if <b> is protected (the recorded name, or the usual main/master)
+set -euo pipefail
+
+root="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "ack-main-branch: not inside a git repository" >&2; exit 1; }
+name="$(git config --get ack.mainBranch 2>/dev/null || true)"
+[[ -n "$name" ]] || name="$(sed -n 's/^mainbranch=//p' "$root/.ack/kit.lock" 2>/dev/null | head -n1 || true)"
+name="${name:-main}"
+
+case "${1:-}" in
+  "") echo "$name" ;;
+  --is) [[ -n "${2:-}" ]] || { echo "usage: ack-main-branch --is <branch>" >&2; exit 2; }
+        [[ "$2" == "$name" || "$2" == main || "$2" == master ]] ;;
+  *) echo "usage: ack-main-branch [--is <branch>]" >&2; exit 2 ;;
+esac

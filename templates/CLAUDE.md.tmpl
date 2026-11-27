@@ -1,0 +1,34 @@
+# CLAUDE.md
+
+<!-- Populate from preflight and interview; delete this comment. -->
+Godot **{{godot_version}}** project (GDScript) in `{{project_dir}}`: {{purpose}}. Edited in {{ide}}. Language of code, docs and agent files: **{{language}}**.
+
+Durable context lives in `@ack/` (`ARCHITECTURE.md`, `DECISIONS.md`, `plans/`). Read `@ack/ARCHITECTURE.md` before non-trivial work, then the capability topics in `@ack/architecture/` that match the task (listed under Topics in it). Task status lives in `@ack/plans/<slug>.plan.md` (one per task branch `ack/<type>/<slug>`; its YAML header holds the status; list plans with `.claude/ack/tools/ack-plan list`).
+
+## Godot tooling (headless, no MCP)
+
+The Godot editor does not need to be open. Agents check their work with the headless gate:
+- `.claude/ack/tools/ack-godot-check` imports the project (`godot --headless --import`) and loads every `.gd`, `.tscn` and `.tres` changed on the branch (scripts compile, scenes load and instantiate). One final line: `PASS` / `FAIL` / `SKIP` (no Godot binary).
+- `.claude/ack/tools/ack-scene-tree <scene.tscn>` prints a scene's node tree; `--has Type,Type` finds scenes by node type.
+- `.claude/ack/tools/ack-scene-check <files>|--changed` catches hand-edit slips in `.tscn`/`.tres` (undeclared `ExtResource`/`SubResource` ids, missing parents, broken `res://` paths, uid drift).
+- `.claude/ack/tools/ack-godot-refs <res://path|uid://...>` lists who references a script, scene or resource.
+- `.claude/ack/tools/ack-editor-refs` finds editor-only API (`EditorInterface`, `EditorPlugin`, ...) in runtime scripts.
+- The Godot binary comes from `$GODOT`, `git config ack.godot` or `godot4`/`godot` on PATH. Agents never install or download it.
+
+### Verification loop ({{test_policy}})
+1. Edit `.gd` (or `.tscn`/`.tres` through `ack-scene-author`, see the scene rules).
+2. Run `.claude/ack/tools/ack-godot-check` (add `--tests` when tests are in scope). **Pass** only on its `PASS` line. If the project already had errors, run `ack-godot-check begin` once before the first edit: errors in that baseline B are reported as pre-existing and do not fail.
+3. For changed scenes/resources also run `.claude/ack/tools/ack-scene-check --changed`.
+4. On `FAIL` read the printed error lines (full log: `.ack/godot-check.log`), fix, repeat. **Max 2 iterations**, then stop and escalate to the orchestrator with the error text.
+5. `SKIP` means nothing was verified: say so, never report it as a pass.
+6. Report as "loads and compiles, not play-tested". The user verifies behaviour by running the game.
+
+### Permission tiers
+- **Allowed freely (read-only):** the kit's read-only tools above, `godot --headless --version`, reading any project file.
+- **Ask the user first:** running the game or a scene (`godot --path . <scene>`), running `@tool`/`EditorScript` code, adding or updating anything under `addons/`, changing input maps, autoloads, layers or other `project.godot` settings (agents cannot edit `project.godot`; the user does it in the editor or approves a written change they apply).
+- **Never:** exports/builds (`--export-*`), deleting `.godot/`, `--doctool`/`--convert-3to4` on the project, downloading binaries or plugins.
+
+## Project rules
+{{project_rules}}
+
+{{kit_block}}

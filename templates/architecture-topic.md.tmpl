@@ -1,0 +1,38 @@
+---
+topic: {{topic}}
+summary: "<one line: what this capability is in this project>"
+read-when: "<task-level triggers, e.g. changing how NPCs decide, perceive or act>"
+keywords: [<library names, base classes, folder names; discovery hints only, not path matching>]
+anchors:
+  - <path or type that this file was verified against>
+last-verified: <short commit hash or date>
+---
+<!--
+INSTRUCTIONS FOR THE AGENT (delete this whole comment block once the file is populated).
+
+A topic describes ONE capability (npc-ai, camera-work, dialogues, character-navigation, environment-interactions,
+gfx-shaders), not one technology. Libraries and packages are details inside it. Create a topic only when the
+capability has established practices that unrelated tasks should not have to read; small projects need none.
+Scan the code for the capability first; every statement is backed by a path or type name, anything unverified is
+marked "Unverified: ...". Ask the user about intent the code cannot answer. Target at most 80 lines: contracts and
+conventions, not API detail. Keep present tense; reasons and history go to `@ack/DECISIONS.md`.
+Anchors: 2 to 5 stable paths or types; `ack-arch check` flags the topic when they vanish or change a lot.
+-->
+# {{topic}}
+
+Code wins over this file: if they disagree, follow the code and propose a fix to this topic.
+
+## Intent and contract
+<What the capability does, who owns it, the entry points other systems use.>
+
+## Implementation
+<Chosen tech and where it lives (paths, assets, assemblies); why, if it is not obvious.>
+
+## Conventions
+<Rules that hold in most places: naming, data assets, authoring workflow, update/threading rules.>
+
+## Pitfalls
+<Known traps, frozen or experimental areas.>
+
+## Extension recipe
+<Steps to add a new instance of this capability, e.g. a new NPC behaviour.>
