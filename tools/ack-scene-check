@@ -92,7 +92,7 @@ def changed_files(base):
 
 def plan_base():
     tool = os.path.join(os.path.dirname(os.path.realpath(__file__)), "ack-plan")
-    r = subprocess.run([tool, "base"], capture_output=True, text=True)
+    r = subprocess.run(g.tool_cmd(tool, "base"), capture_output=True, text=True)
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else "develop"
 
 

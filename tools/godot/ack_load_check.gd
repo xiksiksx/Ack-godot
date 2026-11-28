@@ -7,7 +7,9 @@
 extends SceneTree
 
 
-func _init() -> void:
+# _initialize, not _init: autoload singletons are registered after _init, so checking there reports
+# false "Identifier not found: <Autoload>" errors for every script that uses an autoload.
+func _initialize() -> void:
 	var paths: PackedStringArray = OS.get_cmdline_user_args()
 	var instantiate := true
 	var failed := 0

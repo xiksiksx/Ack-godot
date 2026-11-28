@@ -3,7 +3,9 @@ Godot 4 text formats (.tscn / .tres). Offline and read-only. Not a full parser: 
 ([gd_scene], [ext_resource], [sub_resource], [node], [connection], [resource]) and `key = value` lines."""
 import os
 import re
+import shutil
 import subprocess
+import sys
 
 TEXT_EXT = (".tscn", ".tres", ".gd", ".gdshader", ".gdshaderinc", ".cfg", ".godot")
 HEADER_RE = re.compile(r"^\[(\w+)(.*)\]\s*$")
@@ -12,6 +14,23 @@ EXT_REF_RE = re.compile(r'ExtResource\(\s*"?([^")\s]+)"?\s*\)')
 SUB_REF_RE = re.compile(r'SubResource\(\s*"?([^")\s]+)"?\s*\)')
 RES_PATH_RE = re.compile(r'res://[^"\'\s)\]]+')
 UID_RE = re.compile(r'uid://[a-z0-9]+')
+
+
+def tool_cmd(path, *args):
+    """argv to run a kit script. Windows cannot exec a shebang script directly (WinError 193), so the
+    interpreter from its shebang goes in front: python -> this Python, bash/sh -> bash on PATH."""
+    if os.name != "nt":
+        return [path, *args]
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            first = f.readline()
+    except OSError:
+        first = ""
+    if first.startswith("#!") and "python" in first:
+        return [sys.executable, path, *args]
+    if first.startswith("#!") and ("bash" in first or first.rstrip().endswith("/sh")):
+        return [shutil.which("bash") or "bash", path, *args]
+    return [path, *args]
 
 
 def git_top():
