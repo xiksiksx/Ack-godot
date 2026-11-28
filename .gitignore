@@ -1,0 +1,7 @@
+/.claude/agents/ack-*
+/.claude/skills/ack-*
+/.claude/rules/ack-*
+/.claude/ack/
+/.claude/settings.local.json
+/.ack/
+__pycache__/

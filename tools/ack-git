@@ -1,0 +1,293 @@
+#!/usr/bin/env bash
+# ack-git: guarded git proxy for agents. Agents must use this instead of plain `git`
+# (enforced by the PreToolUse hook .claude/ack/hooks/ack-git-guard.py). Humans can keep using plain git.
+set -euo pipefail
+
+FORBIDDEN_RE='co-authored-by:[[:space:]]*(claude|copilot)'   # attribution trailers are off by default (git config ack.allowCoAuthor true allows them)
+TASK_RE='^(ack/)?(feature|fix|chore)/[a-z0-9][a-z0-9._-]*$'   # legacy names without ack/ stay accepted
+BASE='develop'   # default base; a plan's `base` header overrides it (never the main branch)
+TOOLS_DIR="$(python3 -c 'import os,sys;print(os.path.dirname(os.path.realpath(sys.argv[1])))' "${BASH_SOURCE[0]}")"
+PLAN_TOOL="$(python3 -c 'import os,sys;print(os.path.dirname(os.path.realpath(sys.argv[1])))' "${BASH_SOURCE[0]}")/ack-plan"
+BOOT_BRANCH='ack/chore/ack-bootstrap'
+BOOT_MARKER='@ack/bootstrap-done'
+
+die() { echo "ack-git: $*" >&2; exit 1; }
+
+cd "$(git rev-parse --show-toplevel)" || die "not inside a git repository"
+
+current() { git symbolic-ref --short -q HEAD || echo "(detached)"; }
+# New task branches always carry the ack/ prefix; a bare <type>/<slug> gets it added.
+new_branch_name() { [[ "$1" == ack/* ]] && echo "$1" || echo "ack/$1"; }
+is_boot_branch() { [[ "$1" == "$BOOT_BRANCH" || "$1" == chore/ack-bootstrap ]]; }
+require_task_branch() {
+  [[ "$(current)" =~ $TASK_RE ]] || die "current branch '$(current)' is not a task branch (ack/<feature|fix|chore>/<slug>). Run: ack-git branch <type>/<slug>"
+}
+# Real work is allowed only after /ack-bootstrap was merged into develop (marker file on develop),
+# or on the bootstrap branch itself. The user can waive it: git config ack.bootstrapWaived true
+# Base branch of a task branch's plan (header `base`), else develop.
+plan_base() { "$PLAN_TOOL" base "$1" 2>/dev/null || echo "$BASE"; }
+check_base() {
+  ! "$TOOLS_DIR/ack-main-branch" --is "$1" || die "'$1' cannot be a base branch (the main branch is never a base or a target)"
+  git show-ref --verify --quiet "refs/heads/$1" || die "base branch '$1' does not exist"
+}
+bootstrap_state() {
+  [[ "$(git config --bool ack.bootstrapWaived 2>/dev/null || true)" == "true" ]] && { echo waived; return; }
+  git cat-file -e "${1:-$BASE}:$BOOT_MARKER" 2>/dev/null && { echo done; return; }
+  echo missing
+}
+require_bootstrap() {
+  local target="${1:-$(current)}" base="${2:-}"
+  [[ -n "$base" ]] || base="$(plan_base "$target")"
+  is_boot_branch "$target" && return 0
+  [[ "$(bootstrap_state "$base")" != missing ]] && return 0
+  die "bootstrap not merged: '$BOOT_MARKER' is not on '$base'. Finish /ack-bootstrap and merge '$BOOT_BRANCH' into '$base' first (run: .claude/ack/tools/ack-doctor). Waiver (user only): git config ack.bootstrapWaived true"
+}
+# Protected paths (Godot): .godot/ (editor cache), project.godot and export_presets.cfg (any change: ask the user),
+# and existing *.import / *.uid sidecars (modify/delete). Allowed, as the Godot editor itself produces them: added
+# *.import/*.uid, pure renames (R100: uid kept, e.g. a FileSystem-dock move) and deleting a sidecar whose asset no
+# longer exists. Guards commits only, not on-disk edits.
+is_sidecar() { [[ "$1" == *.import || "$1" == *.uid ]]; }
+sidecar_asset() { local a="${1%.import}"; [[ "$a" == "$1" ]] && a="${1%.uid}"; echo "$a"; }
+is_settings() { [[ "$1" =~ (^|/)\.godot(/|$) || "$1" =~ (^|/)(project\.godot|export_presets\.cfg)$ ]]; }
+check_protected() {
+  local bad="" s p q a cached=0 arg
+  for arg in "$@"; do [[ "$arg" == "--cached" ]] && cached=1; done
+  while IFS=$'\t' read -r s p q; do
+    [[ -n "$s" ]] || continue
+    if is_settings "$p" || is_settings "${q:-}"; then bad+="$p"$'\n'; continue; fi
+    is_sidecar "$p" || is_sidecar "${q:-}" || continue
+    case "${s:0:1}" in
+      A) ;;
+      R) [[ "$s" == R100 ]] || bad+="$p -> $q"$'\n' ;;
+      D) a="$(sidecar_asset "$p")"
+         if git ls-files --error-unmatch -- "$a" >/dev/null 2>&1 || [[ -n "$(git ls-files -- "$a/")" ]] || { [[ $cached -eq 0 ]] && [[ -e "$a" ]]; }; then bad+="$p"$'\n'; fi ;;
+      *) bad+="$p"$'\n' ;;
+    esac
+  done < <(git diff --name-status -M100% "$@")
+  [[ -z "$bad" ]] || die "protected paths changed (.godot/, project.godot, export_presets.cfg, edited *.import/*.uid, a sidecar deleted while its asset exists); ask the user instead:"$'\n'"${bad%$'\n'}"
+}
+reject_forbidden() { [[ "$(git config --bool ack.allowCoAuthor 2>/dev/null || true)" == "true" ]] && return 0; ! printf '%s' "$1" | grep -Eqi "$FORBIDDEN_RE" || die "Co-authored-by: Claude/Copilot trailers are forbidden in commit messages (user-only opt-in: git config ack.allowCoAuthor true)"; }
+
+# Session lock (.ack/session.lock): one checkout = one branch. A second live session refuses to
+# switch/create branches. Owner = nearest ancestor process that looks like an agent host; when none
+# is found the lock is not enforced (fail open). ACK_SESSION_PID overrides the owner pid. Not used when `worktrees=on` (.ack/config).
+LOCK_FILE=".ack/session.lock"; LOCK_TTL="${ACK_LOCK_TTL:-14400}"
+cfg() { sed -n "s/^$1=//p" .ack/config 2>/dev/null | head -n1 || true; }
+worktrees_on() { [[ "$(cfg worktrees)" == "on" ]]; }
+session_owner() {
+  [[ -n "${ACK_SESSION_PID:-}" ]] && { echo "$ACK_SESSION_PID"; return; }
+  local pid=$$ name i
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    pid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')" || break
+    [[ -n "$pid" && "$pid" -gt 1 ]] || break
+    name="$(ps -o comm= -p "$pid" 2>/dev/null || true)"
+    case "$(basename "$name")" in claude*|node|bun|copilot*|rider*|idea*|code*|godot*|Electron*) echo "$pid"; return;; esac
+  done
+  echo ""
+}
+lock_field() { sed -n "s/^$1=//p" "$LOCK_FILE" 2>/dev/null | head -n1 || true; }
+# Prints a reason and returns 0 when another live session holds the lock.
+lock_held_by_other() {
+  [[ -f "$LOCK_FILE" ]] || return 1
+  local owner me lpid lt now
+  owner="$(lock_field pid)"; me="$(session_owner)"; lt="$(lock_field time)"; now="$(date +%s)"
+  [[ -n "$owner" && -n "$me" && "$owner" != "$me" ]] || return 1
+  kill -0 "$owner" 2>/dev/null || return 1
+  [[ -n "$lt" && $((now - lt)) -lt $LOCK_TTL ]] || return 1
+  echo "pid $owner, branch '$(lock_field branch)', plan '$(lock_field plan)'"
+}
+lock_take() {
+  worktrees_on && return 0
+  local me; me="$(session_owner)"; [[ -n "$me" ]] || return 0
+  mkdir -p .ack
+  git check-ignore -q "$LOCK_FILE" || { local ex; ex="$(git rev-parse --git-path info/exclude)"; mkdir -p "$(dirname "$ex")"; echo "/.ack/" >> "$ex"; }
+  printf 'pid=%s\nbranch=%s\nplan=%s\ntime=%s\n' "$me" "${1:-$(current)}" "$(basename "${1:-$(current)}")" "$(date +%s)" > "$LOCK_FILE"
+}
+require_lock() {
+  worktrees_on && return 0
+  local who; who="$(lock_held_by_other)" || return 0
+  die "another live session holds this checkout ($who). Use a different clone, enable worktrees (.ack/config: worktrees=on), or ask the user (lock times out after ${LOCK_TTL}s; user may delete $LOCK_FILE)"
+}
+
+usage() {
+  cat <<'EOF'
+ack-git <command>
+  Read-only:  status | diff | log | show | blame | ls-files | current   (extra args passed through)
+  review-diff [--base <b>] [--all | --paths <pathspec>...]
+                                      write the branch diff (-U25) to .ack/review/<branch>-<sha>.patch for reviewers; code only by default
+                                      (scene/resource/sidecar files excluded, --all includes them); prints path, size, warning >60 KB, stat
+  review-diff --clean                 delete .ack/review/ (run after the review)
+  branch [ack/]<feature|fix|chore>/<slug> [--base <branch>]
+                                      create task branch ack/<type>/<slug> (the ack/ prefix is added if missing) from the base (default develop; never the main branch) and switch to it
+  worktree add <type>/<slug> [--base <b>] | list | remove <type>/<slug>
+                                      only when .ack/config has worktrees=on; worktrees live in ../<repo>.worktrees/<slug>
+  lock [status|release]               show or release this checkout's session lock (one checkout = one branch)
+  switch <branch>                     switch to develop or an existing task branch (never the main branch)
+  sync [--abort]                      merge the plan's base into the current task branch (never rebase). On conflicts the
+                                      merge stays open: fix the files, `add` them, `commit -m "<msg>"`; `sync --abort` cancels
+  add <path>...                       stage paths (explicit paths or '.')
+  commit -m "<msg>" [-a]              commit on a task branch (no Co-authored-by Claude/Copilot trailer unless the user allowed it)
+Plans (lifecycle, base, integration preference): .claude/ack/tools/ack-plan.
+Merging a finished branch into its base: use .claude/ack/tools/ack-integrate (only when the user asked).
+Setup health check: .claude/ack/tools/ack-doctor.
+Everything else (push, reset, rebase, checkout, branch -D, --no-verify, amend, ...) is refused.
+EOF
+}
+
+[[ "${1:-}" == "--no-pager" ]] && shift   # pager is always off; accept the flag agents habitually pass
+cmd="${1:-}"; [[ $# -gt 0 ]] && shift
+
+case "$cmd" in
+  status|diff|log|show|blame|ls-files)
+    for a in "$@"; do
+      case "$a" in --output|--output=*|--ext-diff|--textconv|-c|--exec-path*) die "option '$a' not allowed";; esac
+    done
+    exec git --no-pager "$cmd" "$@" ;;
+
+  current) current ;;
+
+  review-diff)
+    REVIEW_DIR=".ack/review"
+    if [[ "${1:-}" == "--clean" ]]; then
+      [[ $# -eq 1 ]] || die "usage: ack-git review-diff [--base <branch>] | --clean"
+      rm -rf "$REVIEW_DIR"; echo "review diffs removed"; exit 0
+    fi
+    rdusage="usage: ack-git review-diff [--base <branch>] [--all | --paths <pathspec>...] | --clean"
+    base="$(plan_base "$(current)")"; all=0; paths=()
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --base) [[ $# -ge 2 ]] || die "$rdusage"; base="$2"; shift 2 ;;
+        --all) all=1; shift ;;
+        --paths) shift; [[ $# -ge 1 ]] || die "$rdusage"; paths=("$@"); shift $# ;;
+        *) die "$rdusage" ;;
+      esac
+    done
+    check_base "$base"
+    git rev-parse --verify --quiet "$base" >/dev/null || die "base '$base' does not exist"
+    head="$(git rev-parse --short HEAD)"
+    mkdir -p "$REVIEW_DIR"
+    git check-ignore -q "$REVIEW_DIR" || { ex="$(git rev-parse --git-path info/exclude)"; mkdir -p "$(dirname "$ex")"; echo "/.ack/" >> "$ex"; }
+    out="$REVIEW_DIR/$(current | tr '/' '-')-$head.patch"
+    spec=()
+    if [[ ${#paths[@]} -gt 0 ]]; then spec=(-- "${paths[@]}")
+    elif [[ $all -eq 0 ]]; then
+      spec=(-- . ':(exclude,glob)**/*.import' ':(exclude,glob)**/*.uid' ':(exclude,glob)**/*.tscn' ':(exclude,glob)**/*.scn' ':(exclude,glob)**/*.tres' ':(exclude,glob)**/*.res')
+    fi
+    git --no-pager diff --no-ext-diff --no-textconv -U25 "$base...HEAD" ${spec[@]+"${spec[@]}"} > "$out"
+    size="$(wc -c < "$out" | tr -d ' ')"
+    echo "diff-file: $out"; echo "base: $base"; echo "head: $head"; echo "context: -U25"; echo "size: $size bytes"
+    if [[ ${#paths[@]} -eq 0 && $all -eq 0 ]]; then echo "excluded from the patch (use --all to include): *.import *.uid *.tscn *.scn *.tres *.res"; fi
+    [[ $size -le 60000 ]] || echo "WARNING: patch is over 60 KB; narrow with --paths or review per lens, and read it by file with view_range (never in one go)"
+    echo "stat (all changed files, incl. excluded):"
+    git --no-pager diff --no-ext-diff --stat "$base...HEAD" ;;
+
+  branch)
+    base="$BASE"
+    [[ $# -eq 1 || ( $# -eq 3 && "$2" == "--base" ) ]] || die "usage: ack-git branch [ack/]<feature|fix|chore>/<slug> [--base <branch>]"
+    [[ $# -eq 3 ]] && base="$3"
+    set -- "$(new_branch_name "$1")" "${@:2}"
+    [[ "$1" =~ $TASK_RE ]] || die "branch name must match $TASK_RE"
+    check_base "$base"
+    require_bootstrap "$1" "$base"
+    if git show-ref --verify --quiet "refs/heads/$1"; then die "branch '$1' already exists"; fi
+    require_lock
+    git switch -c "$1" "$base"; lock_take "$1" ;;
+
+  switch)
+    [[ $# -eq 1 ]] || die "usage: ack-git switch <branch>"
+    [[ "$1" == "$BASE" || "$1" =~ $TASK_RE ]] || die "can only switch to '$BASE' or a task branch"
+    git show-ref --verify --quiet "refs/heads/$1" || die "branch '$1' does not exist"
+    [[ "$1" == "$BASE" ]] || require_bootstrap "$1"
+    require_lock
+    git switch "$1"; lock_take "$1" ;;
+
+  lock)
+    case "${1:-status}" in
+      status)
+        if [[ -f "$LOCK_FILE" ]]; then cat "$LOCK_FILE"; if who="$(lock_held_by_other)"; then echo "held by another live session: $who"; fi
+        else echo "no session lock"; fi ;;
+      release)
+        if who="$(lock_held_by_other)"; then die "lock is held by another live session ($who)"; fi
+        rm -f "$LOCK_FILE"; echo "lock released" ;;
+      *) die "usage: ack-git lock [status|release]" ;;
+    esac ;;
+
+  worktree)
+    worktrees_on || die "worktrees are off (set worktrees=on in .ack/config; off by default; for Godot each worktree is a separate project with its own .godot/ import cache)"
+    sub="${1:-}"; [[ $# -gt 0 ]] && shift
+    wt_root="$(dirname "$PWD")/$(basename "$PWD").worktrees"
+    case "$sub" in
+      list) exec git worktree list ;;
+      add)
+        base="$BASE"
+        [[ $# -eq 1 || ( $# -eq 3 && "$2" == "--base" ) ]] || die "usage: ack-git worktree add [ack/]<feature|fix|chore>/<slug> [--base <branch>]"
+        [[ $# -eq 3 ]] && base="$3"
+        set -- "$(new_branch_name "$1")" "${@:2}"
+        [[ "$1" =~ $TASK_RE ]] || die "branch name must match $TASK_RE"
+        check_base "$base"; require_bootstrap "$1" "$base"
+        git show-ref --verify --quiet "refs/heads/$1" && die "branch '$1' already exists"
+        mkdir -p "$wt_root"
+        git worktree add -b "$1" "$wt_root/${1##*/}" "$base"
+        echo "worktree: $wt_root/${1##*/} (open a Claude Code session there; Godot: import it once in the Project Manager)" ;;
+      remove)
+        [[ $# -eq 1 && "$1" =~ $TASK_RE ]] || die "usage: ack-git worktree remove [ack/]<feature|fix|chore>/<slug>"
+        [[ -d "$wt_root/${1##*/}" ]] || die "no worktree at $wt_root/${1##*/}"
+        exec git worktree remove "$wt_root/${1##*/}" ;;
+      *) die "usage: ack-git worktree add|list|remove" ;;
+    esac ;;
+
+  sync)
+    [[ $# -eq 0 || ( $# -eq 1 && "$1" == "--abort" ) ]] || die "usage: ack-git sync [--abort]"
+    require_task_branch
+    require_bootstrap
+    if [[ "${1:-}" == "--abort" ]]; then
+      [[ -e "$(git rev-parse --git-path MERGE_HEAD)" ]] || die "no merge in progress"
+      exec git merge --abort
+    fi
+    [[ ! -e "$(git rev-parse --git-path MERGE_HEAD)" ]] || die "a merge is already in progress: resolve, add, commit, or run 'ack-git sync --abort'"
+    [[ -z "$(git status --porcelain)" ]] || die "working tree not clean; commit first"
+    require_lock
+    base="$(plan_base "$(current)")"
+    check_base "$base"
+    [[ "$base" != "$(current)" ]] || die "plan base '$base' is the branch itself"
+    if GIT_MERGE_AUTOEDIT=no git merge --no-edit "$base"; then
+      exit 0
+    fi
+    echo "ack-git: conflicts merging '$base' into '$(current)'. Conflicted files:" >&2
+    git diff --name-only --diff-filter=U >&2
+    echo "Resolve trivial conflicts yourself; ask the user for semantic ones. Then: ack-git add <files> && ack-git commit -m \"<msg>\" (or: ack-git sync --abort)" >&2
+    exit 1 ;;
+
+  add)
+    [[ $# -ge 1 ]] || die "usage: ack-git add <path>..."
+    require_task_branch
+    require_bootstrap
+    for a in "$@"; do
+      [[ "$a" != -* ]] || die "options not allowed for add"
+    done
+    exec git add -- "$@" ;;
+
+  commit)
+    require_task_branch
+    require_bootstrap
+    msg=""; all=0
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        -m|--message) [[ $# -ge 2 ]] || die "-m needs a message"; msg="$2"; shift 2 ;;
+        -a|--all) all=1; shift ;;
+        *) die "option '$1' not allowed for commit (only -m, -a)" ;;
+      esac
+    done
+    [[ -n "$msg" ]] || die "usage: ack-git commit -m \"<msg>\" [-a]"
+    reject_forbidden "$msg"
+    # During a merge compare with the merged-in tip, so only the branch's own changes count.
+    ref=HEAD; [[ -e "$(git rev-parse --git-path MERGE_HEAD)" ]] && ref=MERGE_HEAD
+    if [[ $all -eq 1 ]]; then check_protected "$ref"; else check_protected --cached "$ref"; fi
+    args=(commit -m "$msg")
+    if [[ $all -eq 1 ]]; then args+=(-a); fi
+    exec git "${args[@]}" ;;
+
+  ""|-h|--help|help) usage ;;
+
+  *) usage >&2; die "command '$cmd' is not allowed" ;;
+esac

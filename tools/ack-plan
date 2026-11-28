@@ -1,0 +1,619 @@
+#!/usr/bin/env python3
+"""ack-plan: plan lifecycle for agents. The active plan is the plan of the current branch
+(<type>/<slug> <-> @ack/plans/<slug>.plan.md). No index file: `list` reads headers only."""
+import datetime
+import os
+import re
+import subprocess
+import sys
+
+PLANS = "@ack/plans"
+TASK_RE = re.compile(r"^(?:ack/)?(feature|fix|chore)/([a-z0-9][a-z0-9._-]*)$")  # legacy names without ack/ stay accepted
+STATUSES = ["draft", "ready", "active", "paused", "blocked", "done", "archived"]
+MOVES = {
+    "draft": {"ready", "active", "done"},
+    "ready": {"active", "done"},
+    "active": {"paused", "blocked", "done"},
+    "paused": {"active", "blocked", "done"},
+    "blocked": {"active", "paused", "done"},
+    "done": {"active"},
+}
+INTEGRATIONS = ("ask", "squash", "merge")
+DEFAULT_BASE = "develop"
+TOOLS = os.path.dirname(os.path.realpath(__file__))
+KIT = os.path.dirname(TOOLS)
+
+
+def die(msg):
+    print("ack-plan: " + msg, file=sys.stderr)
+    sys.exit(1)
+
+
+def git(*args, check=False):
+    r = subprocess.run(["git", *args], capture_output=True, text=True)
+    if check and r.returncode != 0:
+        die("git %s failed: %s" % (args[0], r.stderr.strip()))
+    return r
+
+
+def top():
+    r = git("rev-parse", "--show-toplevel")
+    if r.returncode != 0:
+        die("not inside a git repository")
+    return r.stdout.strip()
+
+
+def current_branch():
+    return git("symbolic-ref", "--short", "-q", "HEAD").stdout.strip()
+
+
+def slug_of(branch):
+    m = TASK_RE.match(branch or "")
+    return m.group(2) if m else None
+
+
+def plan_path(slug):
+    return "%s/%s.plan.md" % (PLANS, slug)
+
+
+def parse_header(text):
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}
+    out = {}
+    for line in lines[1:]:
+        if line.strip() == "---":
+            return out
+        m = re.match(r"^([A-Za-z][\w-]*):\s*(.*?)\s*$", line)
+        if m:
+            out[m.group(1)] = m.group(2).strip("\"'")
+    return {}
+
+
+def header_from_branch(branch, slug):
+    r = git("show", "%s:%s" % (branch, plan_path(slug)))
+    return parse_header(r.stdout) if r.returncode == 0 else None
+
+
+def header_from_disk(slug):
+    try:
+        with open(os.path.join(top(), plan_path(slug)), encoding="utf-8") as f:
+            return parse_header(f.read())
+    except OSError:
+        return None
+
+
+def task_branches():
+    r = git("for-each-ref", "--format=%(refname:short)", "refs/heads/")
+    return [b for b in r.stdout.split() if TASK_RE.match(b)]
+
+
+def plan_for_branch(branch):
+    """Header of the plan of `branch`; the working tree wins for the checked-out branch."""
+    slug = slug_of(branch)
+    if not slug:
+        return None
+    if branch == current_branch():
+        h = header_from_disk(slug)
+        if h is not None:
+            return h
+    return header_from_branch(branch, slug)
+
+
+def base_of(branch):
+    h = plan_for_branch(branch) or {}
+    return h.get("base") or DEFAULT_BASE
+
+
+def set_header(slug, **changes):
+    path = os.path.join(top(), plan_path(slug))
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().split("\n")
+    except OSError:
+        die("no plan file %s on this branch" % plan_path(slug))
+    if not lines or lines[0].strip() != "---":
+        die("%s has no YAML header" % plan_path(slug))
+    end = next((i for i, l in enumerate(lines[1:], 1) if l.strip() == "---"), None)
+    if end is None:
+        die("%s: unterminated YAML header" % plan_path(slug))
+    changes["updated"] = datetime.date.today().isoformat()
+    for key, val in changes.items():
+        for i in range(1, end):
+            if re.match(r"^%s:" % re.escape(key), lines[i]):
+                lines[i] = "%s: %s" % (key, val)
+                break
+        else:
+            lines.insert(end, "%s: %s" % (key, val))
+            end += 1
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+
+
+def require_current_plan():
+    branch = current_branch()
+    slug = slug_of(branch)
+    if not slug:
+        die("current branch '%s' is not a task branch (ack/<type>/<slug>), so there is no active plan" % branch)
+    h = header_from_disk(slug)
+    if h is None:
+        die("branch '%s' has no %s" % (branch, plan_path(slug)))
+    return slug, h
+
+
+def transition(slug, header, new):
+    old = header.get("status", "draft")
+    if old not in STATUSES:
+        die("unknown status '%s' in %s" % (old, plan_path(slug)))
+    if new != old and new not in MOVES.get(old, ()):
+        die("cannot go from '%s' to '%s' (allowed: %s)" % (old, new, ", ".join(sorted(MOVES.get(old, ()))) or "none"))
+    set_header(slug, status=new)
+    print("%s: %s -> %s" % (slug, old, new))
+    if new in ("ready", "active"):
+        for w in quality_warnings(slug):
+            print("warn: " + w, file=sys.stderr)
+
+
+def quality_warnings(slug):
+    """Plan-quality hints; never blocks."""
+    path = os.path.join(top(), plan_path(slug))
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    out = []
+    if re.search(r"<(Step>|What and why|What might|Question for the user|Things not to touch|concrete changes|user \| orchestrator|paths: \.gd|verifiable criterion|ack-godot-check, ack-scene-check|who>|how>)|<`@ack/architecture/<topic>", text):
+        out.append("plan %s still has template placeholders; fill them in (goal, steps, constraints, questions)" % slug)
+    steps = re.split(r"(?m)^### \d+\. ", text)[1:]
+    steps = [re.split(r"(?m)^## ", st)[0] for st in steps]
+    if len(steps) < 3:
+        out.append("plan %s has %d step(s); non-trivial work needs a detailed plan (aim for 3-8 steps)" % (slug, len(steps)))
+    for i, st in enumerate(steps, 1):
+        if "Done when" not in st:
+            out.append("step %d has no 'Done when' criterion" % i)
+    dec = os.path.join(top(), PLANS, "%s.decisions.md" % slug)
+    if not os.path.exists(dec):
+        out.append("decisions file of %s is missing" % slug)
+    else:
+        with open(dec, encoding="utf-8") as f:
+            if not re.search(r"(?m)^D\d+\. \*\*(?!<Decision>)", f.read()):
+                out.append("decisions file of %s has no decisions yet" % slug)
+    return out
+
+
+def cmd_check(_):
+    for (stamp, n), names in sorted(duplicate_prefixes(os.path.join(top(), PLANS, "archive")).items()):
+        print("warn: archive prefix %s.%d. is used by %d plans (%s); on the base branch run: ack-plan reindex" % (stamp, n, len(names), ", ".join(sorted(names))))
+    branch = current_branch()
+    slug = slug_of(branch)
+    if not slug:
+        return
+    for w in quality_warnings(slug):
+        print("warn: " + w)
+
+
+def fill(template, values):
+    with open(os.path.join(KIT, "templates", template), encoding="utf-8") as f:
+        text = f.read()
+    for k, v in values.items():
+        text = text.replace("{{%s}}" % k, v)
+    return text
+
+
+def cmd_new(args):
+    base, integration, title, name = DEFAULT_BASE, "squash", None, None
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("--base", "--integration", "--title") and i + 1 < len(args):
+            val = args[i + 1]
+            if a == "--base":
+                base = val
+            elif a == "--integration":
+                integration = val
+            else:
+                title = val
+            i += 2
+        elif a.startswith("-") or name:
+            die("usage: ack-plan new <feature|fix|chore>/<slug> [--base <branch>] [--integration ask|squash|merge] [--title <text>]")
+        else:
+            name = a
+            i += 1
+    if not name or not TASK_RE.match(name):
+        die("usage: ack-plan new <feature|fix|chore>/<slug> [--base <branch>] [--integration ask|squash|merge] [--title <text>]")
+    if integration not in INTEGRATIONS:
+        die("--integration must be one of: " + ", ".join(INTEGRATIONS))
+    slug = slug_of(name)
+    if not name.startswith("ack/") and git("show-ref", "--verify", "--quiet", "refs/heads/" + name).returncode != 0:
+        name = "ack/" + name
+    root = top()
+    gitwrap = os.path.join(TOOLS, "ack-git")
+    if git("show-ref", "--verify", "--quiet", "refs/heads/" + name).returncode == 0:
+        if current_branch() != name:
+            if git("status", "--porcelain", "--untracked-files=no").stdout.strip():
+                die("branch '%s' already exists; commit or stash your changes before ack-plan adopts it" % name)
+            r = subprocess.run([gitwrap, "switch", name])
+            if r.returncode != 0:
+                sys.exit(r.returncode)
+        print("branch %s already exists; adopting it" % name)
+    else:
+        r = subprocess.run([gitwrap, "branch", name, "--base", base])
+        if r.returncode != 0:
+            sys.exit(r.returncode)
+    os.makedirs(os.path.join(root, PLANS), exist_ok=True)
+    values = {"slug": slug, "title": title or slug, "base": base, "integration": integration,
+              "today": datetime.date.today().isoformat()}
+    for tmpl, dest in (("plan.md.tmpl", plan_path(slug)), ("plan.decisions.md.tmpl", "%s/%s.decisions.md" % (PLANS, slug))):
+        path = os.path.join(root, dest)
+        if os.path.exists(path):
+            continue
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(fill(tmpl, values))
+        print("created " + dest)
+    print("plan '%s' is draft on branch %s (base %s). Activate it: ack-plan activate" % (slug, name, base))
+
+
+def cmd_body(args):
+    if len(args) != 1:
+        die("usage: ack-plan body <file>   (file starts with '## Goal'; write it with the create tool, e.g. .ack/plan-body.md)")
+    slug, _ = require_current_plan()
+    try:
+        body = open(args[0], encoding="utf-8").read()
+    except OSError as e:
+        die("cannot read %s: %s" % (args[0], e))
+    if not body.lstrip().startswith("## Goal"):
+        die("the body file must start with '## Goal' (it replaces the template from '## Goal' onwards)")
+    path = os.path.join(top(), plan_path(slug))
+    text = open(path, encoding="utf-8").read()
+    idx = text.find("\n## Goal")
+    if idx < 0:
+        die("%s has no '## Goal' section to replace" % plan_path(slug))
+    text = text[:idx + 1] + body.lstrip().rstrip("\n") + "\n"
+    text = re.sub(r"^updated: .*$", "updated: " + datetime.date.today().isoformat(), text, count=1, flags=re.M)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    print("plan body of %s replaced from '## Goal' onwards; run: ack-plan check" % slug)
+
+
+def cmd_list(_):
+    rows = []
+    cur = current_branch()
+    for b in task_branches():
+        h = plan_for_branch(b)
+        if h is None:
+            continue
+        rows.append((slug_of(b), h.get("status", "?"), b + (" *" if b == cur else ""), h.get("base", DEFAULT_BASE), h.get("title", "")))
+    if cur and not slug_of(cur):
+        # on develop (or similar): plans merged there and not yet archived
+        r = git("ls-tree", "--name-only", cur, PLANS + "/")
+        for p in r.stdout.split():
+            m = re.match(r"^%s/([^/]+)\.plan\.md$" % re.escape(PLANS), p)
+            if m and m.group(1) not in [x[0] for x in rows]:
+                h = header_from_branch(cur, m.group(1)) or {}
+                rows.append((m.group(1), h.get("status", "?"), cur, h.get("base", ""), h.get("title", "")))
+    if not rows:
+        print("no plans found")
+        return
+    print("%-28s %-9s %-34s %-10s %s" % ("SLUG", "STATUS", "BRANCH", "BASE", "TITLE"))
+    for r in sorted(rows):
+        print("%-28s %-9s %-34s %-10s %s" % r)
+
+
+def cmd_show(args):
+    if args:
+        branch = next((b for b in task_branches() if slug_of(b) == args[0]), None)
+        if not branch:
+            die("no branch for plan '%s'" % args[0])
+        slug, h = args[0], plan_for_branch(branch)
+    else:
+        slug, h = require_current_plan()
+        branch = current_branch()
+    if h is None:
+        die("plan '%s' not found" % slug)
+    print("branch: " + branch)
+    for k, v in h.items():
+        print("%s: %s" % (k, v))
+
+
+def cmd_base(args):
+    branch = args[0] if args else current_branch()
+    print(base_of(branch))
+
+
+def cmd_integration(args):
+    branch = args[0] if args else current_branch()
+    h = plan_for_branch(branch) or {}
+    print(h.get("integration", "squash"))
+
+
+def cmd_activate(args):
+    if args:
+        slug = args[0]
+        branch = next((b for b in task_branches() if slug_of(b) == slug), None)
+        if not branch:
+            die("no branch for plan '%s'. Create it with: ack-plan new <type>/%s" % (slug, slug))
+        if branch != current_branch():
+            r = subprocess.run([os.path.join(TOOLS, "ack-git"), "switch", branch])
+            if r.returncode != 0:
+                sys.exit(r.returncode)
+    slug, h = require_current_plan()
+    transition(slug, h, "active")
+
+
+def cmd_set(status):
+    def run(_):
+        slug, h = require_current_plan()
+        transition(slug, h, status)
+    return run
+
+
+DATE_FORMATS = ["%Y-%m-%d", "%Y/%m/%d", "%Y.%m.%d", "%Y%m%d", "%d-%m-%Y", "%d/%m/%Y", "%d.%m.%Y",
+                "%d %B %Y", "%d %b %Y", "%B %d %Y", "%b %d %Y", "%B %d, %Y", "%b %d, %Y", "%d-%b-%Y"]
+ARCHIVE_USAGE = "usage: ack-plan archive <slug> -m \"<message>\" [--date <date>]   (run on the plan's base branch, e.g. develop; the plan must be done and integrated)"
+FORBIDDEN_RE = re.compile(r"co-authored-by:", re.I)
+MIN_MSG = 10
+ARCHIVE_RE = re.compile(r"^(\d{8})\.(\d+)\.(.+\.plan\.md)$")
+
+
+def is_main_branch(branch):
+    return subprocess.run([os.path.join(TOOLS, "ack-main-branch"), "--is", branch], capture_output=True).returncode == 0
+
+
+def require_base_branch():
+    """Archive and reindex write straight onto a base branch: never a task branch, never main."""
+    cur = current_branch()
+    if not cur:
+        die("detached HEAD; switch to the plan's base branch first")
+    if slug_of(cur):
+        die("'%s' is a task branch; archiving runs on the plan's base branch (e.g. develop): `ack-git switch develop`" % cur)
+    if is_main_branch(cur):
+        die("'%s' is the main branch; plans are never archived there" % cur)
+    return cur
+
+
+def require_clean_plans():
+    if git("diff", "--cached", "--quiet").returncode != 0:
+        die("the index has staged changes; commit or unstage them first (this tool commits only the plan files)")
+    if git("status", "--porcelain", "--", PLANS).stdout.strip():
+        die("%s has uncommitted changes; commit or stash them first" % PLANS)
+
+
+def commit_paths(paths, msg):
+    root = top()
+    present = [p for p in paths if os.path.exists(os.path.join(root, p))]
+    gone = [p for p in paths if p not in present]
+    if present:
+        git("add", "-A", "--", *present, check=True)
+    if gone:
+        git("rm", "-q", "--cached", "--ignore-unmatch", "--", *gone, check=True)
+    git("commit", "-q", "-m", msg, check=True)
+
+
+def parse_date(text):
+    """Accept common date formats; numeric d/m/y forms are day-first."""
+    t = re.sub(r"\s+", " ", text.strip())
+    low = t.lower()
+    today = datetime.date.today()
+    if low in ("", "today"):
+        return today
+    if low == "yesterday":
+        return today - datetime.timedelta(days=1)
+    for fmt in DATE_FORMATS:
+        try:
+            return datetime.datetime.strptime(t, fmt).date()
+        except ValueError:
+            pass
+    die("unrecognized date '%s' (examples: 2026-10-23, 23.10.2026, 23 Oct 2026, yesterday)" % text)
+
+
+def next_archive_prefix(archive_dir, day):
+    stamp = day.strftime("%Y%m%d")
+    used = set()
+    for n in os.listdir(archive_dir):
+        m = re.match(r"^%s\.(\d+)\." % stamp, n)
+        if m:
+            used.add(int(m.group(1)))
+    idx = 0
+    while idx in used:
+        idx += 1
+    return "%s.%d." % (stamp, idx)
+
+
+def cmd_archive(args):
+    date_text, msg, rest, i = None, None, [], 0
+    while i < len(args):
+        if args[i] == "--date" and i + 1 < len(args):
+            date_text = args[i + 1]
+            i += 2
+        elif args[i] in ("-m", "--message") and i + 1 < len(args):
+            msg = args[i + 1]
+            i += 2
+        elif args[i].startswith("-"):
+            die(ARCHIVE_USAGE)
+        else:
+            rest.append(args[i])
+            i += 1
+    if len(rest) != 1 or msg is None:
+        die(ARCHIVE_USAGE)
+    slug = rest[0]
+    if len(msg) < MIN_MSG:
+        die("commit message too short (min %d chars)" % MIN_MSG)
+    if FORBIDDEN_RE.search(msg):
+        die("Co-authored-by trailers are forbidden")
+    cur = require_base_branch()
+    h = header_from_disk(slug)
+    if h is None:
+        die("%s not found on '%s'; the plan must be integrated into its base first" % (plan_path(slug), cur))
+    if h.get("status") != "done":
+        die("only plans with status 'done' can be archived (this one is '%s')" % h.get("status"))
+    base = h.get("base") or DEFAULT_BASE
+    if cur != base:
+        die("plan '%s' has base '%s'; archive it there (`ack-git switch %s`), not on '%s'" % (slug, base, base, cur))
+    require_clean_plans()
+    if date_text is None and sys.stdin.isatty():
+        date_text = input("Archivization date [today, %s]: " % datetime.date.today().isoformat())
+    day = parse_date(date_text or "today")
+    root = top()
+    reindex_archive(commit=True)
+    archive_dir = os.path.join(root, PLANS, "archive")
+    os.makedirs(archive_dir, exist_ok=True)
+    pdir = os.path.join(root, PLANS)
+    ppath = os.path.join(pdir, slug + ".plan.md")
+    companions = [n for n in sorted(os.listdir(pdir))
+                  if n.startswith(slug + ".") and n != slug + ".plan.md" and os.path.isfile(os.path.join(pdir, n))]
+    touched = [plan_path(slug)] + ["%s/%s" % (PLANS, n) for n in companions]
+    set_header(slug, status="archived", archived=datetime.datetime.now().replace(microsecond=0).isoformat())
+    with open(ppath, encoding="utf-8") as f:
+        lines = f.read().split("\n")
+    end = next(i for i, l in enumerate(lines[1:], 1) if l.strip() == "---")
+    note = ["", "> Archived as a single file: %s merged into this plan (sections below); no other files exist for it, do not search for any."
+            % (", ".join(companions) if companions else "no companion files")]
+    body = lines[:end + 1] + note + lines[end + 1:]
+    text = "\n".join(body).rstrip("\n") + "\n"
+    for name in companions:
+        with open(os.path.join(pdir, name), encoding="utf-8") as f:
+            text += "\n---\n\n## Merged from %s\n\n%s\n" % (name, f.read().strip("\n"))
+    with open(ppath, "w", encoding="utf-8") as f:
+        f.write(text)
+    for name in companions:
+        os.remove(os.path.join(pdir, name))
+    target = next_archive_prefix(archive_dir, day) + slug + ".plan.md"
+    os.rename(ppath, os.path.join(archive_dir, target))
+    rel = "%s/archive/%s" % (PLANS, target)
+    try:
+        commit_paths(touched + [rel], msg)
+    except SystemExit:
+        git("reset", "-q", "HEAD", "--", PLANS)
+        git("checkout", "-q", "HEAD", "--", *touched)
+        if os.path.exists(os.path.join(root, rel)):
+            os.remove(os.path.join(root, rel))
+        raise
+    print("archived and committed: %s.plan.md (merged %s) -> %s" % (slug, ", ".join(companions) or "nothing", rel))
+
+
+def archive_entries(archive_dir):
+    """[(stamp, n, name)] of archived plans in a directory."""
+    if not os.path.isdir(archive_dir):
+        return []
+    out = []
+    for n in os.listdir(archive_dir):
+        m = ARCHIVE_RE.match(n)
+        if m:
+            out.append((m.group(1), int(m.group(2)), n))
+    return out
+
+
+def duplicate_prefixes(archive_dir):
+    groups = {}
+    for stamp, n, name in archive_entries(archive_dir):
+        groups.setdefault((stamp, n), []).append(name)
+    return {k: v for k, v in groups.items() if len(v) > 1}
+
+
+def archive_order_key(root, name):
+    """Order of colliding archives: `archived` header, else the commit time that added the file, else name."""
+    path = os.path.join(root, PLANS, "archive", name)
+    try:
+        with open(path, encoding="utf-8") as f:
+            stamp = parse_header(f.read()).get("archived")
+    except OSError:
+        stamp = None
+    if stamp:
+        return (0, stamp, name)
+    r = git("log", "--diff-filter=A", "--format=%ct", "--", "%s/archive/%s" % (PLANS, name))
+    times = r.stdout.split()
+    when = datetime.datetime.fromtimestamp(int(times[-1])).isoformat() if times else "9999"
+    return (0, when, name)
+
+
+def reindex_archive(commit):
+    """Give colliding YYYYMMDD.N. prefixes unique N: the earliest-archived file keeps its name, the rest are
+    renamed to the next free N and referenced paths under @ack/ are rewritten. Unique files never move."""
+    root = top()
+    archive_dir = os.path.join(root, PLANS, "archive")
+    dups = duplicate_prefixes(archive_dir)
+    if not dups:
+        return []
+    used = {}
+    for stamp, n, _ in archive_entries(archive_dir):
+        used.setdefault(stamp, set()).add(n)
+    renames = []
+    for (stamp, _n), names in sorted(dups.items()):
+        for name in sorted(names, key=lambda x: archive_order_key(root, x))[1:]:
+            idx = 0
+            while idx in used[stamp]:
+                idx += 1
+            used[stamp].add(idx)
+            new = "%s.%d.%s" % (stamp, idx, ARCHIVE_RE.match(name).group(3))
+            renames.append((name, new))
+    touched = []
+    for old, new in renames:
+        a, b = "%s/archive/%s" % (PLANS, old), "%s/archive/%s" % (PLANS, new)
+        if git("mv", a, b).returncode != 0:
+            os.rename(os.path.join(root, a), os.path.join(root, b))
+        touched += [a, b]
+    for dirpath, _dirs, files in os.walk(os.path.join(root, "@ack")):
+        for fn in files:
+            fp = os.path.join(dirpath, fn)
+            try:
+                with open(fp, encoding="utf-8") as f:
+                    text = f.read()
+            except (OSError, UnicodeDecodeError):
+                continue
+            new_text = text
+            for old, new in renames:
+                new_text = new_text.replace(old, new)
+            if new_text != text:
+                with open(fp, "w", encoding="utf-8") as f:
+                    f.write(new_text)
+                touched.append(os.path.relpath(fp, root))
+    for old, new in renames:
+        print("reindexed: %s -> %s" % (old, new))
+    if commit:
+        commit_paths(touched, "Reindex archived plans (unique daily indexes)")
+    return renames
+
+
+def cmd_reindex(_):
+    require_base_branch()
+    require_clean_plans()
+    if not reindex_archive(commit=True):
+        print("archive indexes are unique; nothing to do")
+
+COMMANDS = {
+    "new": cmd_new, "body": cmd_body, "check": cmd_check, "list": cmd_list, "show": cmd_show, "base": cmd_base, "integration": cmd_integration,
+    "activate": cmd_activate, "ready": cmd_set("ready"), "pause": cmd_set("paused"), "block": cmd_set("blocked"),
+    "done": cmd_set("done"), "archive": cmd_archive, "reindex": cmd_reindex,
+}
+
+USAGE = """ack-plan <command>
+  new [ack/]<type>/<slug> [--base <branch>] [--integration ask|squash|merge] [--title <text>]
+                       create the task branch from the base (default develop; an existing branch is adopted) with a draft plan + decisions file
+  body <file>          replace the current plan from '## Goal' onwards with the file's content (header kept, `updated` refreshed); write the file with the create tool instead of scripting the plan
+  check                warn about a thin or unfinished plan on the current branch (placeholders, <3 steps, step without "Done when", no decisions)
+  list                 one line per plan (headers only; current branch, other task branches, plans on develop)
+  show [<slug>]        header of the current branch's plan (or of <slug>)
+  activate [<slug>]    switch to the plan's branch if needed, set status active
+  ready | pause | block | done
+                       set the status of the current branch's plan
+  archive <slug> -m "<message>" [--date <date>]
+                       on the plan's base branch (not a task branch, never main; plan done and clean): status archived, fold decisions/other files into the plan, move it alone to @ack/plans/archive/YYYYMMDD.N.<slug>.plan.md and commit exactly those paths with the message (date any common format, default today; N = 0-based index of the day; colliding indexes are reindexed first)
+  reindex              on a base branch: give colliding YYYYMMDD.N. archive prefixes unique N (earliest `archived` keeps its name), rewrite @ack/ references, commit
+  base [<branch>]      print the integration base of a branch's plan (default develop)
+  integration [<branch>]  print the plan's integration preference (ask|squash|merge)
+Statuses: draft -> ready -> active <-> paused|blocked -> done -> archived. The active plan is the plan of the current branch."""
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
+        print(USAGE)
+        return
+    cmd = COMMANDS.get(sys.argv[1])
+    if not cmd:
+        print(USAGE, file=sys.stderr)
+        die("command '%s' is not available" % sys.argv[1])
+    cmd(sys.argv[2:])
+
+
+if __name__ == "__main__":
+    main()

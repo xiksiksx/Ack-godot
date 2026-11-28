@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""ack-scene-check: offline integrity check of Godot .tscn/.tres text files (read-only).
+
+Usage:
+  ack-scene-check <file.tscn|file.tres|dir>...     check the given files
+  ack-scene-check --changed [--base <branch>]      check scenes/resources changed vs the base (default: plan base / develop)
+
+Checks per file: header present ([gd_scene]/[gd_resource]); ext_resource paths exist on disk; ext_resource uids
+match the target's uid (warning); every ExtResource("id")/SubResource("id") is declared; duplicate ids; exactly one
+root node in a scene; every node `parent` path exists; duplicate sibling names; [connection] from/to nodes exist.
+Prints `path:line: problem` lines and a final PASS/FAIL line. This does not replace loading the file in Godot
+(ack-godot-check); it catches the typical hand-edit slips before that."""
+import os
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import ack_godot as g  # noqa: E402
+
+
+def check_file(path, root, uids):
+    out, warns = [], []
+    secs = g.parse_text_resource(path)
+    if not secs or secs[0].kind not in ("gd_scene", "gd_resource"):
+        return ["%s:1: missing [gd_scene]/[gd_resource] header" % path], warns
+    ext, sub = {}, {}
+    for s in secs:
+        if s.kind in ("ext_resource", "sub_resource"):
+            table = ext if s.kind == "ext_resource" else sub
+            sid = s.get("id")
+            if sid in table:
+                out.append("%s:%d: duplicate %s id %s" % (path, s.line, s.kind, sid))
+            table[sid] = s
+        if s.kind == "ext_resource":
+            res = s.get("path", "")
+            if res.startswith("res://") and root and not os.path.exists(g.to_fs(res, root)):
+                uid = s.get("uid")
+                moved = uids.get(uid) if uid else None
+                out.append("%s:%d: ext_resource path %s does not exist%s" % (path, s.line, res,
+                           " (uid %s now points at %s)" % (uid, moved) if moved else ""))
+            elif res.startswith("res://") and root and s.get("uid"):
+                actual = g.uid_of(g.to_fs(res, root))
+                if actual and actual != s.get("uid"):
+                    warns.append("%s:%d: ext_resource uid %s differs from %s's uid %s (Godot falls back to the path)"
+                                 % (path, s.line, s.get("uid"), res, actual))
+    for s in secs:
+        texts = [(v, ln) for _, v, ln in s.props] + [(v, s.line) for v in s.attrs.values()]
+        for v, ln in texts:
+            for rid in g.EXT_REF_RE.findall(v):
+                if rid not in ext:
+                    out.append("%s:%d: ExtResource(\"%s\") is not declared" % (path, ln, rid))
+            for rid in g.SUB_REF_RE.findall(v):
+                if rid not in sub:
+                    out.append("%s:%d: SubResource(\"%s\") is not declared" % (path, ln, rid))
+    nodes = [s for s in secs if s.kind == "node"]
+    if secs[0].kind == "gd_scene":
+        roots = [n for n in nodes if n.get("parent") is None]
+        if len(roots) != 1:
+            out.append("%s:%d: scene has %d root nodes (need exactly 1)" % (path, roots[1].line if len(roots) > 1 else 1, len(roots)))
+        known, seen = {"."}, set()
+        for n in nodes:
+            parent, name = n.get("parent"), n.get("name")
+            if not name:
+                out.append("%s:%d: node without name" % (path, n.line))
+                continue
+            if parent is None:
+                continue
+            if parent not in known:
+                out.append("%s:%d: node %s: parent \"%s\" does not exist (declare parents before children)" % (path, n.line, name, parent))
+            npath = name if parent == "." else parent + "/" + name
+            if npath in seen:
+                out.append("%s:%d: duplicate node path %s" % (path, n.line, npath))
+            seen.add(npath)
+            known.add(npath)
+        for c in (s for s in secs if s.kind == "connection"):
+            for end in ("from", "to"):
+                v = c.get(end)
+                if v is not None and v not in known:
+                    out.append("%s:%d: connection %s node \"%s\" does not exist" % (path, c.line, end, v))
+    return out, warns
+
+
+def changed_files(base):
+    def git(*a):
+        return subprocess.run(["git", *a], capture_output=True, text=True).stdout.splitlines()
+    files = set(git("diff", "--name-only", "--diff-filter=AMR", base + "...HEAD"))
+    files |= set(git("diff", "--name-only", "--diff-filter=AMR", "HEAD"))
+    files |= set(git("ls-files", "--others", "--exclude-standard"))
+    top = g.git_top()
+    return sorted(os.path.join(top, f) for f in files if f.endswith((".tscn", ".tres")))
+
+
+def plan_base():
+    tool = os.path.join(os.path.dirname(os.path.realpath(__file__)), "ack-plan")
+    r = subprocess.run([tool, "base"], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else "develop"
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    files = []
+    if argv[0] == "--changed":
+        base = argv[2] if len(argv) >= 3 and argv[1] == "--base" else plan_base()
+        files = [f for f in changed_files(base) if os.path.exists(f)]
+    else:
+        for a in argv:
+            if os.path.isdir(a):
+                files.extend(g.iter_project_files(a, (".tscn", ".tres")))
+            elif os.path.isfile(a):
+                files.append(a)
+            else:
+                print("ack-scene-check: not found: " + a, file=sys.stderr)
+                return 1
+    root = g.project_root()
+    uids = g.uid_index(root) if root else {}
+    problems = 0
+    for f in files:
+        errs, warns = check_file(f, root, uids)
+        for w in warns:
+            print("warn: " + w)
+        for e in errs:
+            print(e)
+        problems += len(errs)
+    if not files:
+        print("PASS ack-scene-check: no .tscn/.tres files to check")
+    elif problems:
+        print("FAIL ack-scene-check: %d problem(s) in %d file(s)" % (problems, len(files)))
+        return 1
+    else:
+        print("PASS ack-scene-check: %d file(s) OK" % len(files))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""ack-scene-tree: node hierarchy of Godot .tscn scenes (offline, read-only).
+
+Usage:
+  ack-scene-tree <scene.tscn>                      print the node tree: name, type, script, instanced scene, groups
+  ack-scene-tree <dir> --has Camera3D,RigidBody3D  list scenes under <dir> that contain nodes of those types
+  ack-scene-tree <scene-or-dir> --paths            print node paths only (one per line)
+Use it instead of reading .tscn text to learn a scene's structure. Instanced sub-scenes are shown, not expanded."""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import ack_godot as g  # noqa: E402
+
+
+def die(msg):
+    print("ack-scene-tree: " + msg, file=sys.stderr)
+    sys.exit(1)
+
+
+def scene_nodes(path):
+    secs = g.parse_text_resource(path)
+    ext = {s.get("id"): s for s in secs if s.kind == "ext_resource"}
+    nodes = []
+    for s in secs:
+        if s.kind != "node":
+            continue
+        script = None
+        for k, v, _ in s.props:
+            if k == "script":
+                m = g.EXT_REF_RE.search(v)
+                script = ext[m.group(1)].get("path") if m and m.group(1) in ext else v
+        inst = None
+        m = g.EXT_REF_RE.search(s.get("instance", "") or "")
+        if m:
+            inst = ext.get(m.group(1), g.Section("", {}, 0)).get("path", "ExtResource(%s)" % m.group(1))
+        parent = s.get("parent")
+        npath = "." if parent is None else (s.get("name") if parent == "." else parent + "/" + s.get("name"))
+        nodes.append({"name": s.get("name"), "type": s.get("type"), "parent": parent, "path": npath,
+                      "script": script, "instance": inst, "groups": s.get("groups"), "line": s.line})
+    return nodes
+
+
+def print_tree(path):
+    nodes = scene_nodes(path)
+    if not nodes:
+        print("%s: no nodes (a resource, not a scene?)" % path)
+        return
+    for n in nodes:
+        depth = 0 if n["parent"] is None else (1 if n["parent"] == "." else n["parent"].count("/") + 2)
+        bits = [n["type"] or ("(instance)" if n["instance"] else "(inherited)")]
+        if n["instance"]:
+            bits.append("instance=" + n["instance"])
+        if n["script"]:
+            bits.append("script=" + n["script"])
+        if n["groups"]:
+            bits.append("groups=" + n["groups"])
+        print("%s%s [%s]  :%d" % ("  " * depth, n["name"], ", ".join(bits), n["line"]))
+
+
+def scenes_in(target):
+    if os.path.isdir(target):
+        return [p for p in g.iter_project_files(target, (".tscn",))]
+    return [target]
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    target, has, paths = argv[0], None, False
+    i = 1
+    while i < len(argv):
+        if argv[i] == "--has" and i + 1 < len(argv):
+            has = [t.strip() for t in argv[i + 1].split(",") if t.strip()]
+            i += 2
+        elif argv[i] == "--paths":
+            paths = True
+            i += 1
+        else:
+            die("unknown argument " + argv[i])
+    if target.startswith("res://"):
+        root = g.project_root() or die("no project.godot found")
+        target = g.to_fs(target, root)
+    if not os.path.exists(target):
+        die("not found: " + target)
+    files = scenes_in(target)
+    if has:
+        hits = 0
+        for f in files:
+            found = [n for n in scene_nodes(f) if n["type"] in has]
+            if found:
+                hits += 1
+                print("%s: %s" % (f, ", ".join("%s (%s)" % (n["path"], n["type"]) for n in found)))
+        print("%d scene(s) contain %s" % (hits, ",".join(has)))
+        return 0
+    for f in files:
+        if len(files) > 1:
+            print("== " + f)
+        if paths:
+            for n in scene_nodes(f):
+                print(n["path"])
+        else:
+            print_tree(f)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

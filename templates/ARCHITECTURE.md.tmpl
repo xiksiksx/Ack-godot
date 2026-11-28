@@ -1,0 +1,69 @@
+<!--
+INSTRUCTIONS FOR THE AGENT (delete this whole comment block once the file is populated).
+
+Purpose: ARCHITECTURE.md is the map of the code base that agents read before non-trivial work. It describes what
+IS, in present tense, with paths. Rules go to CLAUDE.md; reasons and history go to DECISIONS.md.
+
+Scan method (read-only; use Glob/Grep/Read and the kit tools `ack-scene-tree`, `ack-godot-refs`; never modify
+Godot-managed files):
+1. Scope. List the project two levels deep and count files by type (.gd, .tscn, .tres, .gdshader, .cs, assets).
+   Classify each top-level folder as first-party or third-party (`addons/` plugins, imported asset packs, generated
+   folders). Document first-party only; list third-party as one line.
+2. Build shape. Read `project.godot` (read only): Godot version (`config/features`), main scene
+   (`run/main_scene`), autoloads (`[autoload]`), input map actions, rendering method, physics engine, enabled
+   plugins (`[editor_plugins]`), `[layer_names]`. Note C# (`.csproj`) if present: this kit targets GDScript.
+3. Entry points. The main scene and its tree (`ack-scene-tree`), autoload singletons, `class_name` declarations
+   (`Grep "^class_name"`), custom `Resource` types, `@tool` scripts and `EditorPlugin`s under `addons/`. Prefer the
+   5 to 10 most referenced or largest scripts (`ack-godot-refs` gives counts): read them fully; skim the rest.
+4. Modules and data flow. Group code into modules by folder or `class_name`. For each: purpose (one line), key
+   scripts/scenes, what it depends on, what depends on it. Trace the main runtime flow end to end (for example input
+   -> player controller -> state machine -> presentation) and the data flow (custom Resources, signals, autoloads,
+   groups).
+5. Versioning and layout patterns. Detect naming schemes (version suffixes, per-feature folders with scene+script
+   pairs, `scenes/` vs `scripts/` split), duplicated or parallel implementations, and which is canonical. If
+   canonicity cannot be proven from code or docs, ask the user instead of guessing.
+6. Conventions in use. Sample 5+ scripts for: static typing, `@export`/`@onready` usage, signal style
+   (`signal.connect(callable)` vs editor connections in .tscn), `_process` vs `_physics_process`, node access
+   (`$Path`, `%Unique`, `get_node`), naming (snake_case files?), comments/docstrings (`##`). Record only patterns
+   that hold in most files.
+7. Gaps. Note what is absent but expected (tests with GUT/gdUnit4, CI, input abstraction) as facts, not criticism.
+
+Quality bar:
+- Every statement is backed by a path or type name. Mark anything not verified as "Unverified: ...".
+- Describe structure and relationships; do not paste code or list every file.
+- Target 60 to 150 lines. Split by `##` module sections. Keep stable facts only (no TODOs, no status).
+- Ask the user (AskUserQuestion, one question at a time) about anything the code cannot answer: intent, canonical
+  versions, areas that are frozen or experimental.
+- Re-read the result once: could a new agent find the right folder for a task from this file alone?
+- Never overwrite an existing ARCHITECTURE.md: show a diff and ask first.
+-->
+# Architecture
+
+<One paragraph: Godot version, project purpose, rendering method, main scene, autoloads, 2D/3D, what exists and what does not.>
+
+## <Module or folder name> (`<path>/`)
+<Purpose in one line.>
+- Key scripts/scenes: `<path>` (role), ...
+- Depends on: ... Used by: ...
+- Notes: <canonical version, quirks, data resources>
+
+## Runtime flow
+<Main flow end to end, with type names.>
+
+## Topics
+<!-- Optional. Capability topics (npc-ai, camera-work, dialogues, ...) live in `@ack/architecture/<topic>.md`
+(format: the kit's `architecture-topic.md.tmpl`; create one only for a capability with established practices that
+unrelated tasks should not have to read). The block below is generated: `.claude/ack/tools/ack-arch index --write`.
+Small projects keep it empty and delete this comment. -->
+Read the topics matching your task before you start. If you touch a capability that has a topic you were not
+given, read it first. Code wins over a topic on conflict; propose a fix to the topic.
+
+<!-- ack:topics:begin -->
+_No topics yet._
+<!-- ack:topics:end -->
+
+## Conventions in use
+<Patterns that hold in most files.>
+
+## Rules
+<Only pointers: "see CLAUDE.md" plus structural rules that are architecture, e.g. which version is canonical.>

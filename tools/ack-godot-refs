@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""ack-godot-refs: who references a Godot resource (offline, read-only).
+
+Usage: ack-godot-refs <res://path | file path | uid://...>... [--in <dir>] [--context]
+Finds references by res:// path and by uid:// (from the scene header, the .uid sidecar or the .import file) in
+.tscn, .tres, .gd, .gdshader, project.godot and .cfg files. Prints one line per referrer with a hit count;
+--context adds the matching lines (`path:line: text`). Relative preload("x.gd") paths are matched too.
+Use it instead of grepping paths or uids yourself."""
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import ack_godot as g  # noqa: E402
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    root = g.project_root()
+    if not root:
+        print("ack-godot-refs: no project.godot found (git config ack.godotProject <dir> sets it)", file=sys.stderr)
+        return 1
+    targets, scope, context = [], root, False
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--in" and i + 1 < len(argv):
+            scope = os.path.realpath(argv[i + 1])
+            i += 2
+            continue
+        if a == "--context":
+            context = True
+        else:
+            targets.append(a)
+        i += 1
+    idx = None
+    for t in targets:
+        if t.startswith("uid://"):
+            idx = idx or g.uid_index(root)
+            res, uid = idx.get(t), t
+        else:
+            res = g.to_res(t, root)
+            uid = g.uid_of(g.to_fs(res, root))
+        fs = g.to_fs(res, root) if res else None
+        needles = [n for n in (res, uid) if n]
+        if not needles:
+            print("%s: unknown uid" % t)
+            continue
+        base = os.path.basename(fs) if fs else None
+        pat = re.compile("|".join(re.escape(n) + r"(?![\w./-])" for n in needles)
+                         + (r'|(?:pre)?load\(\s*"(?:\./)?' + re.escape(base) + r'"' if base else ""))
+        print("== %s%s" % (res or t, "  (%s)" % uid if uid else ""))
+        total = 0
+        for f in g.iter_project_files(scope):
+            if fs and os.path.realpath(f) == os.path.realpath(fs):
+                continue
+            hits = []
+            with open(f, encoding="utf-8", errors="replace") as fh:
+                for n, line in enumerate(fh, 1):
+                    m = pat.search(line)
+                    if not m:
+                        continue
+                    if m.group(0).startswith(("load(", "preload(")) and os.path.dirname(os.path.realpath(f)) != os.path.dirname(os.path.realpath(fs)):
+                        continue  # relative load of a same-named file elsewhere
+                    hits.append((n, line.strip()))
+            if hits:
+                total += 1
+                rel = os.path.relpath(f, os.getcwd())
+                print("%s  (%d)" % (rel, len(hits)))
+                if context:
+                    for n, line in hits:
+                        print("  %s:%d: %s" % (rel, n, line[:200]))
+        print("%d referrer(s)" % total)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

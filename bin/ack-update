@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# ack-update: sync a project with its kit (USER-RUN ONLY, run from the project root).
+# Lives in bin/, so it is never linked into a project or reachable by agents.
+#
+# - re-links the kit components (ack-link), which also picks up components added by a newer kit
+# - rewrites the marked kit block in CLAUDE.md from templates/CLAUDE.kit-block.md (not for guest/incognito installs)
+# - records the kit VERSION in @ack/.kit-version (tracked) and .ack/kit.lock (per clone)
+#
+# Usage: <kit>/bin/ack-update [--from <kit-dir>] [--force]
+#   --from   use another kit directory as source (a moved kit, or a copied install fed from a checkout)
+#   --force  copied mode: overwrite files with local edits
+# The mode (linked|copied) comes from .ack/kit.lock; copied files are only overwritten while unmodified.
+set -euo pipefail
+
+root="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "ack-update: run inside a git repository" >&2; exit 1; }
+cd "$root"
+
+self="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "${BASH_SOURCE[0]}")"
+kit="$(dirname "$(dirname "$self")")"
+
+force=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --from) [ -n "${2:-}" ] || { echo "ack-update: --from needs a directory" >&2; exit 1; }
+            kit="$(cd "$2" 2>/dev/null && pwd -P)" || { echo "ack-update: $2 not found" >&2; exit 1; }
+            [ -x "$kit/bin/ack-link" ] || { echo "ack-update: $kit is not a kit" >&2; exit 1; }
+            shift 2 ;;
+    --force) force=(--force); shift ;;
+    *) echo "usage: ack-update [--from <kit-dir>] [--force]" >&2; exit 1 ;;
+  esac
+done
+
+old="$(cat @ack/.kit-version 2>/dev/null || echo none)"
+new="$(cat "$kit/VERSION" 2>/dev/null || echo unknown)"
+echo "kit $kit: version $new (project recorded: $old)"
+
+"$kit/bin/ack-link" ${force[@]+"${force[@]}"} "$kit"
+
+profile="$(sed -n 's/^profile=//p' .ack/kit.lock 2>/dev/null | head -n1 || true)"
+if [ "$profile" = guest ] || [ "$profile" = incognito ]; then
+  echo "CLAUDE.md kit block: skipped ($profile install; rules come from .claude/rules/ack-safety.md)"
+else
+python3 - "$kit/templates/CLAUDE.kit-block.md" CLAUDE.md <<'PY'
+import re, sys
+block = open(sys.argv[1]).read().rstrip("\n")
+path = sys.argv[2]
+try:
+    text = open(path).read()
+except FileNotFoundError:
+    print("CLAUDE.md missing: create it (see /ack-bootstrap) and rerun"); sys.exit(0)
+pat = re.compile(r"<!-- kit:begin.*?<!-- kit:end -->", re.S)
+if not pat.search(text):
+    print("CLAUDE.md has no kit block markers; add the block from templates/CLAUDE.kit-block.md"); sys.exit(0)
+new = pat.sub(lambda m: block, text, count=1)
+if new == text:
+    print("CLAUDE.md kit block: up to date")
+else:
+    open(path, "w").write(new)
+    print("CLAUDE.md kit block: updated")
+PY
+fi
+
+mkdir -p @ack
+printf '%s\n' "$new" > @ack/.kit-version

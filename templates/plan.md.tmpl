@@ -1,0 +1,41 @@
+---
+ack-plan: 1
+slug: {{slug}}
+title: "{{title}}"
+status: draft
+base: {{base}}
+integration: {{integration}}
+decisions: {{slug}}.decisions.md
+created: {{today}}
+updated: {{today}}
+---
+
+# Plan: {{title}}
+
+Branch: the task branch `ack/<type>/{{slug}}`, cut from `{{base}}`. File: `@ack/plans/{{slug}}.plan.md`. Lifecycle: `draft → ready → active ⇄ paused | blocked → done → archived` (`.claude/ack/tools/ack-plan`). Plan-local decisions go to `{{slug}}.decisions.md`, loaded on demand; promote lasting ones to `@ack/DECISIONS.md`. On archive, `ack-plan` merges the decisions file into this plan so the archive holds one file per plan.
+
+## Goal
+<What and why, in a few lines.>
+
+## Steps
+One step = one reviewable unit (gate + commit). Aim for 3-8 steps with concrete detail; a one-line step is a sign the plan is not finished.
+
+### 1. <Step>
+- What: <concrete changes, in enough detail that a worker can start without guessing>.
+- Owner: <user | orchestrator | ack-implementer | ack-scene-author | ack-explorer>.
+- Files / scenes: <paths: .gd, .tscn, .tres>.
+- Topics: <`@ack/architecture/<topic>.md`, or none>.
+- Gate: <ack-godot-check, ack-scene-check, --tests, ...>.
+- Done when: <verifiable criterion, e.g. gate PASS, or the user confirms by running the game>.
+
+## Risks and unknowns
+- <What might not work; what must be checked first (explorer/architect/prototype).>
+
+## Constraints and cautions
+- <Things not to touch, approvals needed.>
+
+## Open questions
+1. <Question for the user.>
+
+## Checklist
+- [ ] 1. <Step> (owner: <who>; verify: <how>)

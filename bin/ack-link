@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# ack-link: link the kit into the current Godot project for Claude Code (USER-RUN ONLY).
+# Lives in bin/, deliberately not in tools/, so it is never linked into a project or reachable by agents.
+#
+# Usage (from the project root):
+#   <kit>/bin/ack-link [--link|--copy] [--standard|--guest|--incognito] [--force] [<kit-path>]
+#
+# Puts the kit into Claude Code's project layout:
+#   .claude/agents/ack-*.md         one link (or copy) per agent
+#   .claude/skills/ack-*/           one link per skill directory (copies: per file)
+#   .claude/rules/ack-*.md          path-scoped rules (ack-safety.md only for guest/incognito)
+#   .claude/ack/{tools,hooks,templates}  kit-owned directories (linked: directory links; copied: files)
+#   hooks + read-only tool permissions merged into .claude/settings.local.json (linked; per clone, not committed)
+#   or .claude/settings.json (copied; committed with the project)
+# Modes: linked (default, symlinks listed in .git/info/exclude) or copied (real files, committed). Copied mode
+# records a sha256 per file in .ack/kit.lock and only overwrites files that still match it (--force overwrites).
+# Profiles: standard; guest (adds rules/ack-safety.md, CLAUDE.md untouched); incognito (guest, nothing committed).
+# Kit path resolution: argument > $ACK_KIT > .ack/kit.lock > this script's kit. Idempotent. Never replaces
+# project-owned files. Writes .ack/kit.lock (mode, profile, kit path, version, main branch, sums).
+set -euo pipefail
+
+root="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "ack-link: run inside a git repository" >&2; exit 1; }
+cd "$root"
+
+self="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "${BASH_SOURCE[0]}")"
+script_kit="$(dirname "$(dirname "$self")")"
+
+mode=""; profile=""; force=0; kit_arg=""
+for a in "$@"; do
+  case "$a" in
+    --link) mode=linked ;;
+    --copy) mode=copied ;;
+    --standard|--guest|--incognito) profile="${a#--}" ;;
+    --force) force=1 ;;
+    -*) echo "ack-link: unknown option $a" >&2; exit 1 ;;
+    *) kit_arg="$a" ;;
+  esac
+done
+[ -n "$mode" ] || mode="$(sed -n 's/^mode=//p' .ack/kit.lock 2>/dev/null | head -n1 || true)"
+[ "$mode" = copied ] || mode=linked
+[ -n "$profile" ] || profile="$(sed -n 's/^profile=//p' .ack/kit.lock 2>/dev/null | head -n1 || true)"
+case "$profile" in guest|incognito) ;; *) profile=standard ;; esac
+
+kit="${kit_arg:-${ACK_KIT:-}}"
+if [ -z "$kit" ] && [ -f .ack/kit.lock ]; then kit="$(sed -n 's/^kit=//p' .ack/kit.lock | head -n1)"; fi
+kit="${kit:-$script_kit}"
+kit="$(cd "$kit" 2>/dev/null && pwd -P)" || { echo "ack-link: kit path not found" >&2; exit 1; }
+
+. "$(dirname "$self")/ack-main-branch.sh"
+mainbranch="${ACK_MAIN_BRANCH:-$(detect_main_branch)}"
+
+for d in agents skills rules hooks tools templates; do
+  [ -d "$kit/$d" ] || { echo "ack-link: $kit is not a kit (missing $d/)" >&2; exit 1; }
+done
+
+# <kit-relative source>|<project-relative destination>
+items=()
+for f in "$kit"/agents/ack-*.md; do items+=("agents/$(basename "$f")|.claude/agents/$(basename "$f")"); done
+for f in "$kit"/skills/ack-*; do items+=("skills/$(basename "$f")|.claude/skills/$(basename "$f")"); done
+for f in "$kit"/rules/ack-*.md; do
+  [ "$(basename "$f")" = ack-safety.md ] && [ "$profile" = standard ] && continue
+  items+=("rules/$(basename "$f")|.claude/rules/$(basename "$f")")
+done
+for d in tools hooks templates; do items+=("$d|.claude/ack/$d"); done
+
+status=0
+sum_of() { python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"; }
+lock_sum() { sed -n "s|^sum=\([0-9a-f]*\)  $1\$|\1|p" .ack/kit.lock 2>/dev/null | head -n1 || true; }
+new_sums=""
+
+exclude="$(git rev-parse --path-format=absolute --git-path info/exclude)"
+mkdir -p "$(dirname "$exclude")"; touch "$exclude"
+add_exclude() { grep -qxF "$1" "$exclude" || { printf '%s\n' "$1" >> "$exclude"; echo "exclude  +$1"; }; }
+
+copy_file() { # <abs source> <project-relative destination>
+  local src="$1" dst="$2" new cur rec
+  new="$(sum_of "$src")"
+  if [ -L "$dst" ]; then
+    rm "$dst"; mkdir -p "$(dirname "$dst")"; cp -p "$src" "$dst"; echo "copied   $dst (was a link)"
+  elif [ ! -e "$dst" ]; then
+    mkdir -p "$(dirname "$dst")"; cp -p "$src" "$dst"; echo "copied   $dst"
+  else
+    cur="$(sum_of "$dst")"; rec="$(lock_sum "$dst")"
+    if [ "$cur" = "$new" ]; then echo "ok       $dst"
+    elif [ "$force" = 1 ] || [ "$cur" = "$rec" ]; then cp -p "$src" "$dst"; echo "updated  $dst"
+    else
+      echo "SKIPPED  $dst has local edits (or no recorded checksum); use --force to overwrite" >&2; status=1
+      [ -n "$rec" ] && new="$rec"
+      new_sums+="sum=$new  $dst"$'\n'; return
+    fi
+  fi
+  new_sums+="sum=$new  $dst"$'\n'
+}
+
+for item in "${items[@]}"; do
+  src="$kit/${item%%|*}"; link="${item##*|}"
+  [ -e "$src" ] || continue
+  if [ "$mode" = copied ]; then
+    [ -L "$link" ] && [ -d "$src" ] && rm "$link"
+    if [ -d "$src" ]; then
+      while IFS= read -r f; do copy_file "$src/$f" "$link/$f"; [ "$profile" = incognito ] && add_exclude "/$link/$f"; done \
+        < <(cd "$src" && find . -type f ! -name '*.pyc' ! -path '*/__pycache__/*' | sed 's|^\./||' | sort)
+    else
+      copy_file "$src" "$link"
+      [ "$profile" = incognito ] && add_exclude "/$link"
+    fi
+    continue
+  fi
+  mkdir -p "$(dirname "$link")"
+  if [ -L "$link" ]; then
+    if [ "$(readlink "$link")" = "$src" ]; then echo "ok       $link"
+    else rm "$link" && ln -s "$src" "$link" && echo "relinked $link"; fi
+  elif [ -e "$link" ]; then
+    echo "SKIPPED  $link is a real file/dir (project-owned or a copied install); rename it or use --copy" >&2; status=1; continue
+  else
+    ln -s "$src" "$link" && echo "linked   $link"
+  fi
+  add_exclude "/$link"
+done
+
+if [ "$mode" = linked ] && [ "$profile" = standard ]; then
+  stale=".claude/rules/ack-safety.md"
+  if [ -L "$stale" ] && [ "$(readlink "$stale")" = "$kit/rules/ack-safety.md" ]; then rm "$stale"; echo "removed  $stale (guest/incognito leftover)"; fi
+fi
+
+if [ "$mode" = copied ]; then
+  while IFS= read -r line; do
+    old="${line#sum=*  }"; osum="${line#sum=}"; osum="${osum%%  *}"
+    printf '%s' "$new_sums" | awk -v p="$old" '{ sub(/^sum=[0-9a-f]+  /, ""); if ($0 == p) f = 1 } END { exit !f }' && continue
+    if [ -f "$old" ] && [ "$(sum_of "$old")" = "$osum" ]; then rm "$old"; echo "removed  $old (dropped by the kit)"
+    elif [ -f "$old" ]; then echo "kept     $old (dropped by the kit, has local edits)" >&2; fi
+  done < <(grep '^sum=' .ack/kit.lock 2>/dev/null || true)
+fi
+
+# Hooks: linked installs register them per clone (settings.local.json), copied installs in the shared settings.json.
+if [ "$mode" = copied ] && [ "$profile" != incognito ]; then
+  python3 "$kit/bin/ack-settings.py" .claude/settings.json add
+  python3 "$kit/bin/ack-settings.py" .claude/settings.local.json remove
+else
+  python3 "$kit/bin/ack-settings.py" .claude/settings.local.json add
+  add_exclude "/.claude/settings.local.json"
+fi
+
+mkdir -p .ack
+version="$(cat "$kit/VERSION" 2>/dev/null || echo unknown)"
+printf 'mode=%s\nprofile=%s\nkit=%s\nversion=%s\nmainbranch=%s\n%s' "$mode" "$profile" "$kit" "$version" "$mainbranch" "$new_sums" > .ack/kit.lock
+add_exclude "/.ack/"
+[ "$profile" = incognito ] && add_exclude "/@ack/"
+echo "kit: $kit ($version, $mode, $profile, main branch: $mainbranch)"
+echo "restart Claude Code (or run /hooks once) so it picks up new agents, skills and hooks"
+exit $status

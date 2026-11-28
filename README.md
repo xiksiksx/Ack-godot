@@ -1,3 +1,73 @@
-# ack-godot
+# ack-godot (ACK: Agentic Coding Kit for Godot)
 
-Agentic Coding Kit (ACK) for Godot 4 projects with Claude Code.
+Reusable agentic-coding setup for **Godot 4 / GDScript** projects, used with **Claude Code**: subagents, skills, path-scoped rules, PreToolUse guard hooks, a guarded git workflow with per-branch plans, and offline/headless Godot tools. A port of ACK for Unity (1.15) to Godot and Claude Code. It lives outside any project; each project links its components (or copies them). Every component carries the `ack-` prefix.
+
+> **Status: 0.1.0, first version.** The kit's own test suite passes (`tests/run-all.sh`), but the Godot gate has only been tested against a fake `godot` binary, not a real engine yet. See "Not verified yet" below.
+
+## Layout
+
+| Dir | Content | Lands in a project as |
+| --- | --- | --- |
+| `agents/` | `ack-orchestrator`, `ack-explorer`, `ack-implementer`, `ack-scene-author`, `ack-reviewer`, `ack-architect` | `.claude/agents/ack-*.md` |
+| `skills/` | `ack-bootstrap`, `ack-verify`, `ack-plan`, `ack-review-branch`, `ack-map-usages`, `ack-prototype`, `ack-interrogate`, `ack-arch-audit` | `.claude/skills/ack-*/` (`/ack-verify`, ...) |
+| `rules/` | `ack-gdscript` (`**/*.gd`), `ack-godot-scenes` (`**/*.tscn`, `**/*.tres`), `ack-godot-editor` (`addons/**`), `ack-safety` (guest/incognito only) | `.claude/rules/ack-*.md` |
+| `hooks/` | `ack-git-guard.py`, `ack-asset-guard.py` (Claude Code PreToolUse hooks) | `.claude/ack/hooks/`, registered in `.claude/settings*.json` |
+| `tools/` | git: `ack-git`, `ack-integrate`, `ack-plan`, `ack-arch`, `ack-main-branch`, `ack-doctor`; Godot: `ack-godot-check`, `ack-scene-tree`, `ack-scene-check`, `ack-godot-refs`, `ack-editor-refs` | `.claude/ack/tools/` (agent-callable) |
+| `bin/` | `ack-install`, `ack-link`, `ack-update`, `ack-doctor`, `ack-settings.py`, `ack-main-branch.sh` | user-run only, never linked |
+| `templates/` | `CLAUDE.md`, kit block, `@ack/` docs, plans | copied once by `ack-install`; `.claude/ack/templates/` for `ack-plan` |
+| `tests/` | kit self-tests (`tests/run-all.sh`) | not linked |
+
+## Use in a project
+
+Requirements: git, bash, python3 (3.8+), Claude Code, and a Godot 4 binary for the gate (the editor does not need to be open).
+
+1. The project is a git repo with a `develop` branch (`ack-install` offers to create it and an initial commit).
+2. From the project root: `<kit>/bin/ack-install`. It links the kit into `.claude/`, registers the hooks in `.claude/settings.local.json`, adds `.godot/` to `.gitignore` if needed, creates `ack/chore/ack-bootstrap` from `develop`, copies the templates (`CLAUDE.md`, `@ack/*`, configuration plan) with the Godot version filled in, and stamps the kit version. Existing files are kept (an existing `CLAUDE.md` gets the kit block appended). A fresh clone of an installed project only needs `<kit>/bin/ack-link`.
+3. Tell the gate where Godot is: `export GODOT=/path/to/godot` (shell profile) or `git config ack.godot /path/to/godot`.
+4. Start Claude Code in the project root: `claude --agent ack-orchestrator` (or plain `claude`; the kit block in `CLAUDE.md` points the main session at the orchestrator rules), then `/ack-bootstrap`. It scans the project, interviews you (`skills/ack-bootstrap/questions.md`), fills `CLAUDE.md` and `@ack/`, and offers to merge the bootstrap branch. Real work is blocked until `@ack/bootstrap-done` is on `develop`.
+5. After kit updates: `<kit>/bin/ack-update` (re-links, refreshes the kit block in `CLAUDE.md`, records `@ack/.kit-version`). Restart Claude Code afterwards.
+
+**Install modes.** *Linked* (default): symlinks listed in `.git/info/exclude`, hooks in the per-clone `.claude/settings.local.json`. *Copied* (`ack-install --copy`): real files in `.claude/`, hooks in the shared `.claude/settings.json`; commit them. `.ack/kit.lock` records a sha256 per copied file, so `ack-update` overwrites only files you did not edit (`--force` overwrites). **Profiles:** *standard*; *guest* (`--guest`, leaves `CLAUDE.md` alone, ships the rules as `.claude/rules/ack-safety.md`); *incognito* (`--incognito`, guest with nothing committed and the bootstrap gate waived).
+
+**Project extensions.** Every `ack-*` agent, skill and rule ends with a line telling it to read `@ack/local/<kind>/<name>.md` when present; project rules win over kit defaults. `@ack/local/models.md` can override models per role.
+
+## Godot specifics
+
+- **Gate:** `.claude/ack/tools/ack-godot-check` runs `godot --headless --path <project> --import`, then loads the changed `.gd`/`.tscn`/`.tres` through `tools/godot/ack_load_check.gd` (scripts compile, scenes load and instantiate without entering the tree). It collects the engine's `ERROR:` / `SCRIPT ERROR:` / `Parse Error` lines and prints one `PASS` / `FAIL` / `SKIP` line. `ack-godot-check begin` records a baseline so pre-existing errors do not fail later checks. `--tests` also runs GUT or gdUnit4 when installed (`git config ack.godotTest '<godot args>'` for another runner). Full log: `.ack/godot-check.log`.
+- **Protected (guard + commit check):** `.godot/`, `*.import`, `*.uid`, `project.godot`, `export_presets.cfg`. Added sidecars, pure renames, and deleting a sidecar whose asset is gone are allowed (like Unity `.meta`). Project settings, autoloads and input maps are changed by the user in the editor.
+- **Scenes:** `.tscn`/`.tres` are text and editable, but only through `ack-scene-author` following `rules/ack-godot-scenes.md`, and every edit ends with `ack-scene-check` (undeclared `ExtResource`/`SubResource` ids, missing parents, broken `res://` paths, uid drift, broken `[connection]`s) and `ack-godot-check`. This replaces the Unity CLI asset tier of ACK for Unity.
+- **Offline helpers:** `ack-scene-tree` (node tree, `--has Type`), `ack-godot-refs` (who references a path or `uid://`, incl. `project.godot` autoloads and relative `preload`s), `ack-editor-refs` (editor-only API in runtime scripts).
+- Project in a subdirectory: `git config ack.godotProject <dir>` (`ack-install` sets it when `project.godot` is one level down).
+
+## Mapping from ACK for Unity
+
+| ACK for Unity (Copilot) | ack-godot (Claude Code) |
+| --- | --- |
+| `.github/agents/*.agent.md`, `task` tool | `.claude/agents/*.md`, Agent tool (`subagent_type`) |
+| `.github/skills/*/SKILL.md` | `.claude/skills/*/SKILL.md` |
+| `.github/instructions/*.instructions.md` (`applyTo`) | `.claude/rules/*.md` (`paths:`) |
+| `.github/hooks/*.json` (`preToolUse`) | `.claude/settings*.json` `hooks.PreToolUse` |
+| `AGENTS.md` + kit block | `CLAUDE.md` + kit block |
+| `ask_user` | AskUserQuestion |
+| Unity CLI gate (`recompile`, `console_status`) | `ack-godot-check` (headless import + load) |
+| `ack-asset-author(-pro)` via Unity CLI | `ack-scene-author` via text edits + `ack-scene-check` |
+| `ack-cli-prefab-components`, `ack-cli-asset-refs`, `ack-cli-asset-check` | `ack-scene-tree`, `ack-godot-refs`, `ack-scene-check` |
+| `Library/`, `ProjectSettings/`, `*.meta` | `.godot/`, `project.godot`, `export_presets.cfg`, `*.import`, `*.uid` |
+| `Co-authored-by: Copilot` refused | `Co-authored-by: Claude/Copilot` refused (opt-in: `git config ack.allowCoAuthor true`) |
+
+Not ported in 0.1: `ack-migrate` (no older versions), the Unity CLI tools (`ack-cli-*`), the Copilot plugin manifest.
+
+## Not verified yet
+
+- The gate against a real Godot 4.x binary: `--import` and `--script res://.godot/ack/ack_load_check.gd -- <paths>` behaviour, which engine messages appear for a broken script, and whether autoloads are available during the load check. Tested only with a fake binary (`tests/godot-check-test.sh`).
+- GUT / gdUnit4 command lines (`-gexit`, `--ignoreHeadlessMode -a res://test`).
+- `claude --agent ack-orchestrator` and `.claude/rules/` path scoping in the user's Claude Code version.
+- The hooks inside a live Claude Code session (payload shape and deny output follow the documented PreToolUse protocol; tested by feeding payloads to the scripts).
+
+## Kit development
+
+`CLAUDE.md` in this repo is for working on the kit itself (maintainer mode, verification gate: `tests/run-all.sh`). Kit decisions: `@ack/DECISIONS.md`.
+
+## Po polsku (skrót)
+
+Kit dla projektów Godot 4 (GDScript) i Claude Code. W katalogu projektu (repo git z gałęzią `develop`): `<kit>/bin/ack-install`, ustaw `GODOT=/ścieżka/do/godot`, uruchom `claude --agent ack-orchestrator` i wpisz `/ack-bootstrap`. Agenci nie używają zwykłego `git` (tylko `.claude/ack/tools/ack-git`), nie ruszają `main`, `project.godot`, `.godot/` ani plików `*.import`/`*.uid`; sceny `.tscn` edytuje `ack-scene-author` i każdą zmianę sprawdza `ack-scene-check` oraz `ack-godot-check`.

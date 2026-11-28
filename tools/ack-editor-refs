@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""ack-editor-refs: editor-only API used by runtime GDScript (offline, read-only).
+
+Usage: ack-editor-refs [<dir-or-file>...]        default: the Godot project, without addons/
+Flags uses of editor-only classes (EditorInterface, EditorPlugin, EditorScript, EditorFileSystem, EditorUndoRedoManager,
+EditorInspectorPlugin, ...) in scripts that are not editor code. Editor code is a script under addons/ or a script with
+@tool; a hit is downgraded to a note when the same function checks Engine.is_editor_hint() or OS.has_feature("editor").
+Exported games do not contain editor classes, so an unguarded hit is a crash in the exported build.
+Prints `path:line: text` lines and a final PASS/FAIL line."""
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import ack_godot as g  # noqa: E402
+
+EDITOR_RE = re.compile(r"\bEditor(?:Interface|Plugin|Script|FileSystem\w*|UndoRedoManager|Inspector\w*|Import\w*|Export\w*|"
+                       r"Selection|Settings|Paths|ResourcePreview\w*|Debugger\w*|Node3DGizmo\w*|Property|Translation\w*|"
+                       r"SceneFormatImporter\w*|ScenePostImport\w*|Resource\w*|Toaster|Command\w*|Spin\w*|Context\w*)\b")
+GUARD_RE = re.compile(r"Engine\.is_editor_hint\(\)|OS\.has_feature\(\s*\"editor\"\s*\)")
+FUNC_RE = re.compile(r"^\s*(?:static\s+)?func\s")
+
+
+def scan(path):
+    hits, notes = [], []
+    with open(path, encoding="utf-8", errors="replace") as f:
+        lines = f.read().splitlines()
+    if any(re.match(r"^\s*@tool\b", ln) for ln in lines[:20]):
+        return hits, notes
+    func_start, guarded = 0, False
+    for n, line in enumerate(lines, 1):
+        if FUNC_RE.match(line):
+            func_start, guarded = n, False
+            # look ahead within this function for a guard
+            for ln in lines[n:]:
+                if FUNC_RE.match(ln):
+                    break
+                if GUARD_RE.search(ln):
+                    guarded = True
+                    break
+        code = line.split("#", 1)[0]
+        if EDITOR_RE.search(code):
+            (notes if guarded else hits).append("%s:%d: %s" % (path, n, line.strip()[:160]))
+    return hits, notes
+
+
+def main(argv):
+    if argv and argv[0] in ("-h", "--help"):
+        print(__doc__)
+        return 0
+    files = []
+    if argv:
+        for a in argv:
+            files.extend(g.iter_project_files(a, (".gd",)) if os.path.isdir(a) else [a])
+    else:
+        root = g.project_root()
+        if not root:
+            print("ack-editor-refs: no project.godot found", file=sys.stderr)
+            return 1
+        files = list(g.iter_project_files(root, (".gd",), skip_addons=True))
+    bad = 0
+    for f in files:
+        if "/addons/" in f.replace(os.sep, "/") and not argv:
+            continue
+        hits, notes = scan(f)
+        for h in hits:
+            print(h)
+        for n in notes:
+            print("note (guarded by is_editor_hint): " + n)
+        bad += len(hits)
+    if bad:
+        print("FAIL ack-editor-refs: %d unguarded editor-only use(s) in runtime scripts (add @tool + is_editor_hint, or move it to addons/)" % bad)
+        return 1
+    print("PASS ack-editor-refs: %d script(s), no unguarded editor-only API" % len(files))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

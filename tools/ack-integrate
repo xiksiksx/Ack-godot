@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# ack-integrate: wraps up a task branch. Integrates it into its base (the plan's `base`, default
+# develop) as one squash commit or a --no-ff merge, deletes the task branch, leaves you on the base
+# and marks the plan done. Run only when the user asked.
+set -euo pipefail
+
+FORBIDDEN_RE='co-authored-by:'
+TASK_RE='^(ack/)?(feature|fix|chore)/[a-z0-9][a-z0-9._-]*$'   # legacy names without ack/ stay accepted
+DEFAULT_BASE='develop'
+PLAN_TOOL="$(python3 -c 'import os,sys;print(os.path.dirname(os.path.realpath(sys.argv[1])))' "${BASH_SOURCE[0]}")/ack-plan"
+MIN_LEN=20
+
+die() { echo "ack-integrate: $*" >&2; exit 1; }
+usage() {
+  cat <<'EOF'
+ack-integrate --user-requested [--allow-sidecar-deletes] --strategy squash|merge -m "<summary>"
+  Integrates the current task branch into its base (the plan's `base`, default develop; never the main branch),
+  deletes the branch, switches to the base and sets the plan to done.
+  squash: one commit on the base. merge: `--no-ff` merge commit, history kept.
+  --strategy may be omitted when the plan's `integration` is squash (the default) or merge. Only when
+  it is `ask` (opt-in) must you ask the user which strategy and pass it.
+  <summary> must describe the END RESULT of the branch (what it changes now), not the back-and-forth.
+  Deleting a *.import/*.uid whose asset is also gone is allowed. --allow-sidecar-deletes additionally accepts
+  deleted sidecars whose asset still exists; pass it ONLY after the user explicitly authorized it. Edited
+  sidecars, .godot/, project.godot and export_presets.cfg are never allowed (the user commits those).
+  No Co-authored-by trailers. Only when the user asked.
+EOF
+}
+
+case "${1:-}" in ""|-h|--help|help) usage; exit 0 ;; esac
+[[ "$1" == "--user-requested" ]] || { usage >&2; die "--user-requested is required (only when the user explicitly asked)"; }
+shift
+strategy=""; msg=""; allow_meta_del=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --strategy) [[ $# -ge 2 ]] || die "--strategy needs squash|merge"; strategy="$2"; shift 2 ;;
+    --allow-sidecar-deletes) allow_meta_del=1; shift ;;
+    -m|--message) [[ $# -ge 2 ]] || die "-m needs a summary"; msg="$2"; shift 2 ;;
+    *) usage >&2; die "unknown argument '$1'" ;;
+  esac
+done
+[[ -n "$msg" ]] || { usage >&2; die "usage: -m \"<summary>\" is mandatory"; }
+[[ -z "$strategy" || "$strategy" == squash || "$strategy" == merge ]] || die "--strategy must be squash or merge"
+
+cd "$(git rev-parse --show-toplevel)" || die "not inside a git repository"
+[[ ${#msg} -ge $MIN_LEN ]] || die "summary too short (min $MIN_LEN chars); describe the end result"
+! printf '%s' "$msg" | grep -Eqi "$FORBIDDEN_RE" || die "Co-authored-by trailers are forbidden"
+
+src="$(git symbolic-ref --short -q HEAD || true)"
+[[ "$src" =~ $TASK_RE ]] || die "current branch '$src' is not a task branch (ack/<feature|fix|chore>/<slug>)"
+BASE="$("$PLAN_TOOL" base "$src" 2>/dev/null || echo "$DEFAULT_BASE")"
+! "$(dirname "$PLAN_TOOL")/ack-main-branch" --is "$BASE" || die "'$BASE' cannot be an integration target"
+[[ "$BASE" != "$src" ]] || die "plan base '$BASE' is the branch itself"
+git show-ref --verify --quiet "refs/heads/$BASE" || die "base branch '$BASE' does not exist"
+if [[ -z "$strategy" ]]; then
+  pref="$("$PLAN_TOOL" integration "$src" 2>/dev/null || echo squash)"
+  [[ "$pref" == squash || "$pref" == merge ]] || die "no strategy: the plan says 'ask'. Ask the user: squash or merge? Then pass --strategy"
+  strategy="$pref"
+fi
+if [[ "$src" != "ack/chore/ack-bootstrap" && "$src" != "chore/ack-bootstrap" && "$(git config --bool ack.bootstrapWaived 2>/dev/null || true)" != "true" ]] \
+   && ! git cat-file -e "$BASE:@ack/bootstrap-done" 2>/dev/null; then
+  die "bootstrap not merged: '@ack/bootstrap-done' is not on '$BASE'. Finish /ack-bootstrap and merge ack/chore/ack-bootstrap first (.claude/ack/tools/ack-doctor)"
+fi
+[[ -z "$(git status --porcelain)" ]] || die "working tree not clean; commit first"
+
+# Same rules as ack-git commit: added *.import/*.uid, pure renames (R100) and deleting a sidecar whose asset
+# no longer exists on the branch are fine; .godot/, project.godot, export_presets.cfg and edited sidecars are refused.
+bad=""
+while IFS=$'\t' read -r s p q; do
+  [[ -n "$s" ]] || continue
+  if [[ "$p" =~ (^|/)\.godot(/|$) || "$p" =~ (^|/)(project\.godot|export_presets\.cfg)$ || "${q:-}" =~ (^|/)(project\.godot|export_presets\.cfg)$ ]]; then bad+="$p"$'\n'; continue; fi
+  [[ "$p" == *.import || "$p" == *.uid || "${q:-}" == *.import || "${q:-}" == *.uid ]] || continue
+  case "${s:0:1}" in
+    A) ;;
+    R) [[ "$s" == R100 ]] || bad+="$p -> $q"$'\n' ;;
+    D) a="${p%.import}"; [[ "$a" == "$p" ]] && a="${p%.uid}"
+       if [[ $allow_meta_del -eq 0 ]] && git cat-file -e "$src:$a" 2>/dev/null; then bad+="$p"$'\n'; fi ;;
+    *) bad+="$p"$'\n' ;;
+  esac
+done < <(git diff --name-status -M100% "$BASE...$src")
+[[ -z "$bad" ]] || die "branch changes protected paths (.godot/, project.godot, export_presets.cfg, edited *.import/*.uid, a sidecar deleted while its asset exists); refusing. If the deletions are justified the user can authorize --allow-sidecar-deletes:"$'\n'"${bad%$'\n'}"
+
+# Dry-run the merge so a conflict is reported before anything is touched.
+if conflicts="$(git merge-tree --write-tree --name-only --no-messages "$BASE" "$src" 2>&1)"; then :; else
+  rc=$?
+  if [[ $rc -eq 1 ]]; then
+    die "conflicts integrating '$src' into '$BASE'; nothing changed. Run '.claude/ack/tools/ack-git sync' on '$src', resolve and commit, then retry. Conflicted files:"$'\n'"$(printf '%s\n' "$conflicts" | sed '1d')"
+  fi
+fi
+
+# Mark the plan done on the branch first, so the integrated result already says done.
+plan="@ack/plans/${src##*/}.plan.md"
+pre="$(git rev-parse HEAD)"
+undo_done() { [[ "$(git rev-parse "$src")" == "$pre" ]] || git reset --hard "$pre" >/dev/null; }
+if [[ -f "$plan" ]]; then
+  "$PLAN_TOOL" done >/dev/null 2>&1 || true
+  if ! git diff --quiet -- "$plan"; then
+    git add -- "$plan"
+    git commit -m "Plan ${src##*/}: done" >/dev/null
+  fi
+fi
+
+git switch "$BASE" >/dev/null
+if [[ "$strategy" == squash ]]; then
+  if ! git merge --squash "$src" >/dev/null; then
+    git reset --hard HEAD >/dev/null
+    git switch "$src" >/dev/null
+    undo_done
+    die "squash conflict; aborted, back on '$src'"
+  fi
+  if git diff --cached --quiet; then
+    git switch "$src" >/dev/null
+    undo_done
+    die "nothing to merge: '$src' adds no changes to '$BASE'"
+  fi
+  git commit -m "$msg" >/dev/null
+  git branch -D "$src" >/dev/null
+else
+  if git merge-base --is-ancestor "$src" "$BASE"; then
+    git switch "$src" >/dev/null
+    undo_done
+    die "nothing to merge: '$src' adds no changes to '$BASE'"
+  fi
+  if ! git merge --no-ff -m "$msg" "$src" >/dev/null; then
+    git merge --abort >/dev/null 2>&1 || true
+    git switch "$src" >/dev/null
+    undo_done
+    die "merge conflict; aborted, back on '$src'"
+  fi
+  git branch -d "$src" >/dev/null
+fi
+if [[ ! "$BASE" =~ $TASK_RE ]]; then
+  "$PLAN_TOOL" reindex >/dev/null 2>&1 || echo "ack-integrate: warning: archive reindex failed; run '.claude/ack/tools/ack-plan reindex' on '$BASE'" >&2
+fi
+echo "integrated '$src' into '$BASE' ($strategy); branch deleted; plan marked done; now on '$BASE'"

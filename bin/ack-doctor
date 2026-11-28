@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# ack-doctor (user-run): health check of a project, independent of the project's links.
+# Lives in bin/, so it still works when .claude/ links are dangling or the kit was moved.
+#
+# Usage:  <kit>/bin/ack-doctor [<project-path>]     (default: current directory)
+# Same implementation as the agent-run .claude/ack/tools/ack-doctor (tools/ack-doctor).
+set -euo pipefail
+self="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "${BASH_SOURCE[0]}")"
+kit="$(dirname "$(dirname "$self")")"
+cd "${1:-.}" 2>/dev/null || { echo "ack-doctor: project path not found" >&2; exit 1; }
+exec "$kit/tools/ack-doctor"
