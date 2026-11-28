@@ -86,6 +86,36 @@ ash allow ".claude/ack/tools/ack-godot-check --all > /dev/null"
 ash allow "ls .godot"
 ash allow "echo uid > notes.txt"
 
+# PowerShell tool (Claude Code on Windows): cmdlets, aliases and backslash paths
+psh() { # <expect> <guard> <raw command>
+  run "$2" false true "$1" PowerShell "$(python3 -c 'import json,sys; print(json.dumps({"command": sys.argv[1]}))' "$3")"
+}
+psh deny  "$GG" 'git push --force'
+psh deny  "$GG" 'Remove-Item -Recurse .claude\ack'
+psh deny  "$GG" "Set-Content .claude\settings.json '{}'"
+psh deny  "$GG" 'del .claude\ack\hooks\ack_hook.py'
+psh deny  "$AG" "'x' | Out-File -FilePath project.godot"
+psh deny  "$AG" 'Remove-Item .godot\imported -Recurse'
+psh deny  "$AG" 'ri player\player.gd.uid'
+psh allow "$AG" 'Get-Content project.godot'
+psh allow "$GG" 'Get-ChildItem .claude\ack\tools'
+psh allow "$GG" 'Get-Content README.md 2>$null'
+psh allow "$GG" "Set-Content player\notes.txt 'x'"
+
+# ---------- project with a copied install: the kit dir comes from .ack/kit.lock
+c="$s/copied"; mkdir -p "$c" && cd "$c"
+git init -q -b develop && git config user.email t@t && git config user.name t
+cp -R "$kit/tests/fixtures/project/." . && printf '.godot/\n' > .gitignore && git add . && git commit -qm init
+"$kit/bin/ack-link" --copy </dev/null >/dev/null
+CG="$c/.claude/ack/hooks/ack-git-guard.py"
+run "$CG" false true deny  Bash "{\"command\":\"rm -rf $kit\"}"
+run "$CG" false true deny  Edit "{\"file_path\":\"$kit/hooks/ack_hook.py\"}"
+run "$CG" false true allow Bash "{\"command\":\"cat $kit/README.md\"}"
+psh deny  "$CG" "Remove-Item -Recurse -Force $kit"
+grep -q '"matcher": "Bash|PowerShell|' "$c/.claude/settings.json" && echo "ok    hooks matcher covers PowerShell" \
+  || { echo "FAIL  hooks matcher does not cover PowerShell"; fails=$((fails + 1)); }
+cd "$p"
+
 # ---------- scratch copy of the kit, linked to itself (maintainer mode)
 k="$s/ack-kit"; mkdir -p "$k" && cp -R "$kit/." "$k/" && rm -rf "$k/.git" "$k/.claude" "$k/.ack"
 cd "$k" && git init -q -b develop && git config user.email t@t && git config user.name t && git add . && git commit -qm kit
