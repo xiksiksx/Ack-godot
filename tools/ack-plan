@@ -174,11 +174,15 @@ def quality_warnings(slug):
     dec = os.path.join(top(), PLANS, "%s.decisions.md" % slug)
     if not os.path.exists(dec):
         out.append("decisions file of %s is missing" % slug)
-    else:
-        with open(dec, encoding="utf-8") as f:
-            if not re.search(r"(?m)^D\d+\. \*\*(?!<Decision>)", f.read()):
-                out.append("decisions file of %s has no decisions yet" % slug)
     return out
+
+
+def has_decisions(slug):
+    dec = os.path.join(top(), PLANS, "%s.decisions.md" % slug)
+    if not os.path.exists(dec):
+        return True
+    with open(dec, encoding="utf-8") as f:
+        return bool(re.search(r"(?m)^D\d+\. \*\*(?!<Decision>)", f.read()))
 
 
 def cmd_check(_):
@@ -190,6 +194,8 @@ def cmd_check(_):
         return
     for w in quality_warnings(slug):
         print("warn: " + w)
+    if not has_decisions(slug):
+        print("note: decisions file of %s has no decisions yet (fine for a small plan)" % slug)
 
 
 def fill(template, values):

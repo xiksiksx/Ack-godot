@@ -1,6 +1,6 @@
 # ACK load check, run by ack-godot-check:
 #   godot --headless --path <project> --script res://.godot/ack/ack_load_check.gd -- [--no-instantiate] <res://path>...
-# Loads every given script/scene/resource. For scenes it also instantiates them (without adding them to the
+# Runs on the first frame, so the project's autoloads exist. Loads every given script/scene/resource. For scenes it also instantiates them (without adding them to the
 # tree, so _ready does not run) and frees the instance. Prints one ACK-OK/ACK-FAIL line per path and quits
 # with exit code 1 when anything failed. Engine errors (parse errors, missing dependencies) appear on stderr and
 # are collected by the wrapper.
@@ -8,6 +8,11 @@ extends SceneTree
 
 
 func _init() -> void:
+	# Autoloads join the tree only after _init; scripts that use them would fail to compile before that.
+	process_frame.connect(_run, CONNECT_ONE_SHOT)
+
+
+func _run() -> void:
 	var paths: PackedStringArray = OS.get_cmdline_user_args()
 	var instantiate := true
 	var failed := 0

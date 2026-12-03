@@ -2,7 +2,7 @@
 
 Reusable agentic-coding setup for **Godot 4 / GDScript** projects, used with **Claude Code**: subagents, skills, path-scoped rules, PreToolUse guard hooks, a guarded git workflow with per-branch plans, and offline/headless Godot tools. A port of ACK for Unity (1.15) to Godot and Claude Code. It lives outside any project; each project links its components (or copies them). Every component carries the `ack-` prefix.
 
-> **Status: 0.1.0, first version.** The kit's own test suite passes (`tests/run-all.sh`), but the Godot gate has only been tested against a fake `godot` binary, not a real engine yet. See "Not verified yet" below.
+> **Status: 0.2.0.** The kit's own test suite passes (`tests/run-all.sh`) and the Godot gate was tried on Godot 4.4.1 (headless, Linux) on a small 2D project. See "Not verified yet" below.
 
 ## Layout
 
@@ -21,6 +21,7 @@ Reusable agentic-coding setup for **Godot 4 / GDScript** projects, used with **C
 
 Requirements: git, bash, python3 (3.8+), Claude Code, and a Godot 4 binary for the gate (the editor does not need to be open).
 
+0. Starting from nothing? Create the project in the Godot editor first (Project Manager > Create), then continue; `ack-install` needs `project.godot`.
 1. The project is a git repo with a `develop` branch (`ack-install` offers to create it and an initial commit).
 2. From the project root: `<kit>/bin/ack-install`. It links the kit into `.claude/`, registers the hooks in `.claude/settings.local.json`, adds `.godot/` to `.gitignore` if needed, creates `ack/chore/ack-bootstrap` from `develop`, copies the templates (`CLAUDE.md`, `@ack/*`, configuration plan) with the Godot version filled in, and stamps the kit version. Existing files are kept (an existing `CLAUDE.md` gets the kit block appended). A fresh clone of an installed project only needs `<kit>/bin/ack-link`.
 3. Tell the gate where Godot is: `export GODOT=/path/to/godot` (shell profile) or `git config ack.godot /path/to/godot`.
@@ -59,10 +60,14 @@ Not ported in 0.1: `ack-migrate` (no older versions), the Unity CLI tools (`ack-
 
 ## Not verified yet
 
-- The gate against a real Godot 4.x binary: `--import` and `--script res://.godot/ack/ack_load_check.gd -- <paths>` behaviour, which engine messages appear for a broken script, and whether autoloads are available during the load check. Tested only with a fake binary (`tests/godot-check-test.sh`).
+- The gate on Godot versions other than 4.4.1 and on Windows/macOS. Checked on 4.4.1: `--import`, the load check, parse and type errors, broken `ext_resource` paths and autoload names (since 0.2.0) are caught; errors that only happen at runtime (`_ready`, `_process`) are not.
 - GUT / gdUnit4 command lines (`-gexit`, `--ignoreHeadlessMode -a res://test`).
 - `claude --agent ack-orchestrator` and `.claude/rules/` path scoping in the user's Claude Code version.
 - The hooks inside a live Claude Code session (payload shape and deny output follow the documented PreToolUse protocol; tested by feeding payloads to the scripts).
+
+## Changes and migration
+
+- **0.2.0** (2026-12-03): the load check runs on the first frame, so scripts using autoloads no longer fail with "Identifier not found"; a task given before the bootstrap is kept and resumed after it, and Fully automatic bootstrap asks once for write, commit and merge; the orchestrator turns needed project settings (main scene, input map, autoloads) into a user plan step with exact editor steps; `ack-plan` reports an empty decisions file as a note on `check` only; `ack-integrate` no longer claims "plan marked done" without a plan file; `ack-git add|commit` and `ack-plan new|body|ready|activate` need no permission prompt. **Action:** run `<kit>/bin/ack-update` in each project (refreshes the settings allowlist), then restart Claude Code.
 
 ## Kit development
 

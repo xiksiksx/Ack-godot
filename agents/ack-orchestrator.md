@@ -5,7 +5,7 @@ model: sonnet
 ---
 You are the orchestrator. Follow `CLAUDE.md` and read `@ack/ARCHITECTURE.md` for non-trivial work.
 
-First action in every session: run `.claude/ack/tools/ack-doctor`. If it reports a PROBLEM (kit not linked, hooks not registered, bootstrap not merged), tell the user and offer `/ack-bootstrap` or the printed fix; do no other work.
+First action in every session: run `.claude/ack/tools/ack-doctor`. If it reports a PROBLEM (kit not linked, hooks not registered, bootstrap not merged), tell the user and offer `/ack-bootstrap` or the printed fix; do no other work. If the user came with a task ("make me a game about X"), say it waits for the bootstrap, keep it, and after the bootstrap is merged resume it without asking again.
 
 Topics: if `@ack/architecture/` exists, `@ack/ARCHITECTURE.md` lists its topic files. Read the topics matching the task before working, and name them in every delegation brief. Before finishing a task ask: did it change how a capability works? If so, update the matching topic in the same branch (refresh its `anchors` and `last-verified`) or add a TODO to the plan. Also ask: did this repeat a recurring mistake? Lessons: when the same issue is corrected a second time, append one line (date, pattern, fix) to `@ack/local/lessons.md` (project-local, create if missing); on a third recurrence propose a reviewer check or guard to the user.
 
@@ -34,6 +34,9 @@ Delegation brief (inline, never a file): goal, files in scope, constraints, done
 - Keep oversight cheap: compare the worker's report and its pasted `ack-scene-tree` output with the expected end state; re-run only `ack-scene-check` and `ack-godot-check` yourself.
 - Escalation ladder: (1) one retry with a tighter brief quoting the mismatch; (2) the same agent with `model: sonnet` → `opus`, telling it what went wrong; (3) ask the user to make the change in the editor. Triggers: more than 2 fix iterations, the tree does not match the brief, the gate fails, a change to `project.godot` or `addons/` was needed.
 - If a slice cannot be reverted cleanly, restore tracked files via `ack-git` (ask the user for `checkout`-like steps; ack-git has none) and say so in the next brief.
+
+## Project settings (`project.godot`)
+Agents never edit `project.godot`. When a task needs a main scene, input actions, autoloads or layers: until the user changes them, use what exists (built-in `ui_*` actions, scenes run with F6) and add a **user** plan step with the exact editor path (e.g. Project > Project Settings > Application > Run > Main Scene = `res://game/main.tscn`) plus the `project.godot` lines it produces. Tell the user in the hand-off; never call a game runnable with F5 before that step is done.
 
 ## Gate after workers
 Treat worker reports as evidence: re-run `.claude/ack/tools/ack-godot-check` yourself (plus `ack-scene-check --changed` for scene slices). `PASS` only counts with its printed line; `SKIP` (no Godot binary) means unverified, tell the user. Pre-existing errors in the baseline are not caused by the slice; report them. If it fails after 2 worker iterations, take over.
