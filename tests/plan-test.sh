@@ -32,6 +32,8 @@ ok "pause"                            "$P" pause
 ok "activate again"                   "$P" activate
 ok "body file replaces the plan body" bash -c "printf '## Goal\nBody goal\n\n## Steps\n### 1. S\n- Done when: ok\n' > \"$s/body.md\" && '$P' body \"$s/body.md\" && grep -q '^Body goal' @ack/plans/one.plan.md && grep -q '^slug: one' @ack/plans/one.plan.md && ! grep -q '<What and why' @ack/plans/one.plan.md && rm \"$s/body.md\""
 no "body file must start with Goal"   bash -c "echo nope > \"$s/bad.md\" && '$P' body \"$s/bad.md\"; r=\$?; rm -f \"$s/bad.md\"; exit \$r"
+ok "empty decisions: note on check"   bash -c "'$P' check | grep -q '^note: decisions file of one has no decisions yet'"
+ok "empty decisions: no warn on ready" bash -c "'$P' pause >/dev/null && ! '$P' activate 2>&1 | grep -q 'no decisions'"
 ok "list shows header only"           bash -c "'$P' list | grep -q 'one .*active'"
 ok "commit work"                      commit_file a.txt
 ok "integrate squash from plan pref"  "$I" --user-requested -m "Result: a.txt exists, plan one"

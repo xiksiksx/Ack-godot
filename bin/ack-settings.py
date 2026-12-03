@@ -12,7 +12,7 @@ HOOKS = [
     {"type": "command", "command": 'python3 "$CLAUDE_PROJECT_DIR/.claude/ack/hooks/ack-git-guard.py"', "timeout": 10},
     {"type": "command", "command": 'python3 "$CLAUDE_PROJECT_DIR/.claude/ack/hooks/ack-asset-guard.py"', "timeout": 10},
 ]
-# Read-only kit tools that may run without a permission prompt.
+# Kit tools that may run without a permission prompt: read-only ones, plus task-branch writes the guard already limits.
 ALLOW = [
     "Bash(.claude/ack/tools/ack-doctor)",
     "Bash(.claude/ack/tools/ack-git status:*)", "Bash(.claude/ack/tools/ack-git diff:*)",
@@ -23,6 +23,9 @@ ALLOW = [
     "Bash(.claude/ack/tools/ack-scene-tree:*)", "Bash(.claude/ack/tools/ack-scene-check:*)",
     "Bash(.claude/ack/tools/ack-godot-refs:*)", "Bash(.claude/ack/tools/ack-editor-refs:*)",
     "Bash(.claude/ack/tools/ack-godot-check:*)",
+    "Bash(.claude/ack/tools/ack-git add:*)", "Bash(.claude/ack/tools/ack-git commit:*)",
+    "Bash(.claude/ack/tools/ack-plan new:*)", "Bash(.claude/ack/tools/ack-plan body:*)",
+    "Bash(.claude/ack/tools/ack-plan ready)", "Bash(.claude/ack/tools/ack-plan activate:*)",
 ]
 
 

@@ -29,7 +29,7 @@ Ask the user to confirm or override ("Clean slate" / "Mature" / "Mixed") with As
 Questions and options come from `questions.md` (next to this file); follow its rules exactly (verbatim wording, only the Recommended option adapts, at most 3 "Extra:" questions after the standard set).
 
 First question, always:
-- **Clean slate** -> "How would you like to approach the bootstrap?": "Semi-automatic: defaults, I confirm only the key choices (Recommended)" / "Fully automatic: defaults, open items for the rest" / "Full interview".
+- **Clean slate** -> "How would you like to approach the bootstrap?": "Semi-automatic: defaults, I confirm only the key choices (Recommended)" / "Fully automatic: defaults, open items for the rest" / "Full interview". When the user is waiting on a task (the orchestrator kept one), recommend "Fully automatic" instead.
 - **Mature / Mixed** -> show a bulleted pre-scan overview (Godot version, addons, architecture, code style, tests, git practices, forbidden areas, each marked detected or unknown; policy items per the rule below), then ask: "Record this as the architecture guidelines?": "Record as is (Recommended)" / "Customise section by section" / "Full interview".
 
 Modes:
@@ -41,7 +41,7 @@ Modes:
 - **Semi-automatic / Record as is**: ask only the **always** questions (`Q-purpose`, `Q-verified`) plus any question whose answer is unknown after the scan.
 - **Fully automatic**: ask only the **always** questions; use the Recommended option for the rest and list them as assumptions in the plan.
 
-Whatever the mode, finish with a confirmation screen summarising what will be written (placeholders and assumptions) and wait for approval before step 4. Never write without it.
+Whatever the mode, finish with a confirmation screen summarising what will be written (placeholders and assumptions) and wait for approval before step 4. Never write without it. In Fully automatic mode the screen asks once for everything: "Write, commit and merge the bootstrap?" ("Yes (Recommended)" / "Write and commit, do not merge" / "Let me review first"); "Yes" covers step 4 and the commit and merge in step 6.
 
 ## 4. Fill in
 The files already exist from step 0. Edit them in place; never overwrite user content without showing a diff and asking. Each generated file that still has an instruction comment block: follow it exactly (including its scan method), then delete the block.
@@ -51,7 +51,7 @@ The files already exist from step 0. Edit them in place; never overwrite user co
 - `CLAUDE.md`: replace `{{purpose}}`, `{{ide}}`, `{{language}}`, `{{test_policy}}`, `{{project_rules}}` (and `{{godot_version}}` if the installer could not read it) from the interview (or recorded assumptions) and delete the leading comment. Leave the kit block untouched.
 - `@ack/plans/agentic-configuration.plan.md`: replace `{{open_questions}}` (and `{{godot_version}}` if left).
 - project-specific rules in `@ack/local/rules/<kit-rule>.md` (extends a kit rule) or `.claude/rules/<name>.md` (new, path-scoped) only if the project needs rules beyond the kit's (keep them in the project, never in the kit).
-- Finish by confirming no `{{...}}` or instruction comment remains (grep for `{{`, `INSTRUCTIONS FOR THE AGENT` and `Populate from preflight`). `.claude/ack/templates/plan.md.tmpl` is the format for future feature plans.
+- Finish by confirming no `{{...}}` or instruction comment remains (grep for `{{`, `INSTRUCTIONS FOR THE AGENT`, `Populate from preflight`, and lines starting with a `<...>` template placeholder such as `<One paragraph` in `@ack/`; on a clean slate write what is true, e.g. "No scripts yet."). `.claude/ack/templates/plan.md.tmpl` is the format for future feature plans.
 
 ## 5. Constraints
 - Do not touch `project.godot`, `.godot/`, `*.import`, `*.uid`, `addons/`, or the kit directory.
@@ -59,8 +59,8 @@ The files already exist from step 0. Edit them in place; never overwrite user co
 - Do not merge or push; commit to the task branch only if the user agrees.
 
 ## 6. Hand-off
-Bootstrap counts as done only when `@ack/bootstrap-done` is on `develop`. After the user confirms the result: create `@ack/bootstrap-done` (one line: kit version and date), commit everything on `ack/chore/ack-bootstrap` if the user agrees, then **offer** the merge: `.claude/ack/tools/ack-integrate --user-requested --strategy squash -m "<end-result summary>"` (run it only if the user says yes). If the user declines, tell them that `ack-git` refuses all other work until the branch is merged. Then run `.claude/ack/tools/ack-doctor` and report its verdict.
+Bootstrap counts as done only when `@ack/bootstrap-done` is on `develop`. After the user confirms the result: create `@ack/bootstrap-done` (one line: kit version and date), commit everything on `ack/chore/ack-bootstrap` if the user agrees, then **offer** the merge (skip the offer when the user already said "Yes" on the Fully automatic screen): `.claude/ack/tools/ack-integrate --user-requested --strategy squash -m "<end-result summary>"` (run it only if the user says yes). If the user declines, tell them that `ack-git` refuses all other work until the branch is merged. Then run `.claude/ack/tools/ack-doctor` and report its verdict.
 
-End by pointing the user to `@ack/plans/agentic-configuration.plan.md` and report what is verified versus assumed. If a verification gate ran, report it as "loads and compiles, not play-tested".
+If the orchestrator kept a task from the user, continue with it now (plan per `CLAUDE.md`). End by pointing the user to `@ack/plans/agentic-configuration.plan.md` and report what is verified versus assumed. If a verification gate ran, report it as "loads and compiles, not play-tested".
 
 Project extension: if `@ack/local/skills/ack-bootstrap.md` exists, read and apply it; project rules win over kit defaults.

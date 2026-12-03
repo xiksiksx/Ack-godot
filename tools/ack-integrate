@@ -90,6 +90,8 @@ fi
 
 # Mark the plan done on the branch first, so the integrated result already says done.
 plan="@ack/plans/${src##*/}.plan.md"
+plan_note="no plan file $plan"
+[[ -f "$plan" ]] && plan_note="plan marked done"
 pre="$(git rev-parse HEAD)"
 undo_done() { [[ "$(git rev-parse "$src")" == "$pre" ]] || git reset --hard "$pre" >/dev/null; }
 if [[ -f "$plan" ]]; then
@@ -132,4 +134,4 @@ fi
 if [[ ! "$BASE" =~ $TASK_RE ]]; then
   "$PLAN_TOOL" reindex >/dev/null 2>&1 || echo "ack-integrate: warning: archive reindex failed; run '.claude/ack/tools/ack-plan reindex' on '$BASE'" >&2
 fi
-echo "integrated '$src' into '$BASE' ($strategy); branch deleted; plan marked done; now on '$BASE'"
+echo "integrated '$src' into '$BASE' ($strategy); branch deleted; $plan_note; now on '$BASE'"
