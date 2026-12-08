@@ -90,6 +90,10 @@ has "only first preset per platform runnable" '^runnable=false$'             sed
 has "embed_pck for desktop"              '^binary_format/embed_pck=true$'     cat export_presets.cfg
 has "list"                               '^1  Web +Web +build/web/index.html$' "$E" list
 no  "absolute path refused"              "$E" add linux --path /tmp/x
+has "macos sets import_etc2_astc"        'import_etc2_astc=true'              "$E" add macos
+has "macos bundle id default"            '^application/bundle_identifier="com.example.spacegame"$' cat export_presets.cfg
+has "etc2 key passes check-change"       '^ok$' bash -c "git add project.godot && '$S' check-change project.godot HEAD --cached && echo ok"
+git checkout -q HEAD -- project.godot
 ok  "check-change: presets without secrets" bash -c "git add export_presets.cfg && '$S' check-change export_presets.cfg HEAD --cached"
 
 # run with a fake godot
@@ -101,7 +105,7 @@ echo "$*" >> "$FAKE_LOG"
 for ((i = 1; i <= $#; i++)); do
   if [[ "${!i}" == --export-release || "${!i}" == --export-debug ]]; then
     j=$((i + 1)); k=$((i + 2)); name="${!j}"; out="${!k}"
-    [ "$name" = "Web" ] && { echo "ERROR: Cannot export project with preset \"Web\" due to configuration errors:" >&2; exit 1; }
+    [ "$name" = "Web" ] && { printf 'ERROR: Cannot export project with preset "Web" due to configuration errors:\nInvalid bundle identifier: Identifier is missing.\n\n   at: x\n' >&2; exit 1; }
     echo binary > "$out"; exit 0
   fi
 done
@@ -116,9 +120,11 @@ has "templates found"                    '^ok  export templates 4.4.1.stable' "$
 has "export PASS"                        '^PASS ack-export Windows Desktop .*build/windows/Space_Game.exe' "$E" run "Windows Desktop"
 has "headless export-release command"    '^--headless --path .* --export-release Windows Desktop .*/build/windows/Space_Game.exe$' tail -n1 "$FAKE_LOG"
 ok  "output written"                     test -f build/windows/Space_Game.exe
+ok  "build/.gdignore written"            test -f build/.gdignore
 has "--debug uses export-debug"          'PASS'                               "$E" run "Windows Debug" --debug
 has "debug command"                      '--export-debug Windows Debug'       tail -n1 "$FAKE_LOG"
 has "export FAIL shows the error"        '^  ERROR: Cannot export project with preset "Web"' "$E" run Web
+has "export FAIL shows the reason line"  '^    Invalid bundle identifier' "$E" run Web
 no  "run all fails when one fails"       "$E" run all
 printf '.godot/\n' > .gitignore
 has "output must be git-ignored"         'not git-ignored'                    "$E" run "Windows Desktop"

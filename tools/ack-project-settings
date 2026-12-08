@@ -20,7 +20,7 @@ Events: key:<K> (physical key, layout independent: key:W, key:Space, key:Up, key
         joy:<button index 0-20 | a|b|x|y|lb|rb|back|start|ls|rs|dpad_up|dpad_down|dpad_left|dpad_right>,
         joyaxis:<lx|ly|rx|ry|lt|rt|N><+|->   (e.g. joyaxis:lx-  = left stick left).
 Allowlist (anything else in project.godot stays a user step in the editor): [input], [autoload], [layer_names],
-application/run/main_scene. `git config ack.projectSettings readonly` (user) turns all project.godot edits off.
+application/run/main_scene, rendering/textures/vram_compression/import_etc2_astc (set by ack-export for macOS/Android). `git config ack.projectSettings readonly` (user) turns all project.godot edits off.
 Writes in Godot's own text format; open the project once in the editor (or run the gate) to confirm it loads."""
 import os
 import re
@@ -31,7 +31,9 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import ack_godot as g  # noqa: E402
 
 ALLOWED_SECTIONS = ("input", "autoload", "layer_names")
-ALLOWED_KEYS = (("application", "run/main_scene"),)
+ALLOWED_KEYS = (("application", "run/main_scene"),
+                # set by `ack-export add macos|android`: their exports refuse to run without ETC2/ASTC textures
+                ("rendering", "textures/vram_compression/import_etc2_astc"))
 ACTION_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
 NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 SECRET_RE = re.compile(r'(?i)^[^=]*(password|keystore/release_user|script_encryption_key|api_key|private_key)[^=]*="[^"]+"')
@@ -327,7 +329,7 @@ def cmd_check_change(args):
     else:
         bad.append("not a settings file")
     if bad:
-        print("%s: change outside what agents may edit (input, autoload, layer_names, run/main_scene):" % path)
+        print("%s: change outside what agents may edit (input, autoload, layer_names, run/main_scene, import_etc2_astc):" % path)
         for b in bad:
             print("  " + b)
         sys.exit(1)

@@ -8,7 +8,9 @@ Usage:
                                                        add a preset (default path build/<platform>/<game>.<ext>)
   ack-export run <preset|all> [--debug] [--timeout <s>]
                                                        `godot --headless --path <project> --export-release <preset> <path>`
-Output goes under build/ (must be git-ignored: add `/build/` to .gitignore). Log: .ack/export-<preset>.log.
+Output goes under build/ (must be git-ignored: add `/build/` to .gitignore; `run` adds build/.gdignore so Godot does not
+import the exported files). `add macos|android` also sets import_etc2_astc=true in project.godot (required).
+Log: .ack/export-<preset>.log.
 Prints one final line per preset: PASS (file + size) / FAIL (first errors) / SKIP (no Godot). Exit 0 / 1 / 2.
 Needs export templates matching the Godot version: a user step (Editor > Manage Export Templates > Download and
 Install). Signing (Windows/macOS), the Android SDK and keystores are user steps too; agents never download them.
@@ -154,10 +156,18 @@ def cmd_add(args):
     cfg.set(opt, "custom_template/release", '""')
     if alias in ("windows", "linux"):
         cfg.set(opt, "binary_format/embed_pck", "true")
+    if alias == "macos":  # required; the user replaces it with their own reverse-DNS id before publishing
+        cfg.set(opt, "application/bundle_identifier", g.quote("com.example." + re.sub(r"[^a-z0-9]+", "", game_name(root).lower())))
     cfg.save(path)
     print("ok  preset '%s' (%s) -> %s" % (name, plat, out))
     if alias in ("macos", "android"):
-        print("note: %s builds need user steps (signing/notarization, Android SDK + keystore in Editor Settings)" % plat)
+        proj = g.Cfg.load(os.path.join(root, "project.godot"))
+        if proj.get("rendering", "textures/vram_compression/import_etc2_astc") != "true":
+            proj.set("rendering", "textures/vram_compression/import_etc2_astc", "true")
+            proj.save(os.path.join(root, "project.godot"))
+            print("ok  project.godot: rendering/textures/vram_compression/import_etc2_astc=true (required by %s exports)" % plat)
+    if alias in ("macos", "android"):
+        print("note: %s builds need user steps (bundle id / package name, signing/notarization, Android SDK + keystore)" % plat)
     return 0
 
 
@@ -205,6 +215,10 @@ def cmd_run(args):
             failed += 1
             continue
         os.makedirs(os.path.dirname(out_abs), exist_ok=True)
+        # Without .gdignore Godot imports exported files (web icons, ...) as project assets on the next scan.
+        out_top = os.path.join(root, os.path.relpath(out_abs, root).replace(os.sep, "/").split("/")[0])
+        if os.path.isdir(out_top) and out_top != root and not os.path.exists(os.path.join(out_top, ".gdignore")):
+            open(os.path.join(out_top, ".gdignore"), "w").close()
         cmd = [godot, "--headless", "--path", root, "--export-debug" if debug else "--export-release", name, out_abs]
         log_path = os.path.join(top, ".ack", "export-%s.log" % re.sub(r"[^A-Za-z0-9_-]+", "_", name))
         before = os.path.getmtime(out_abs) if os.path.exists(out_abs) else None
@@ -215,7 +229,16 @@ def cmd_run(args):
             log, rc = "TIMEOUT after %ds\n" % timeout, 124
         with open(log_path, "w", encoding="utf-8") as f:
             f.write("$ " + " ".join(cmd) + "\n" + log)
-        errs = [l.strip() for l in log.splitlines() if ERR_RE.search(l)]
+        lines = log.splitlines()
+        errs = []
+        for i, l in enumerate(lines):
+            if ERR_RE.search(l):
+                errs.append(l.strip())
+                # Godot prints the reason of "configuration errors" on the following lines.
+                for nxt in lines[i + 1:i + 4]:
+                    if not nxt.strip() or nxt.lstrip().startswith(("at:", "ERROR")):
+                        break
+                    errs.append("  " + nxt.strip())
         made = os.path.exists(out_abs) and os.path.getmtime(out_abs) != before
         if rc == 0 and made:
             size = os.path.getsize(out_abs) / 1048576.0
@@ -224,7 +247,7 @@ def cmd_run(args):
             failed += 1
             print("FAIL ack-export %s (%s): exit %d%s; log %s" % (name, plat, rc, "" if made else ", no output file",
                                                                     os.path.relpath(log_path, top)))
-            for e in errs[:8]:
+            for e in errs[:10]:
                 print("  " + e)
     return 1 if failed else 0
 
