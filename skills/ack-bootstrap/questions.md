@@ -42,6 +42,11 @@ Options: "Match existing code (Recommended)" / "Official GDScript style guide, s
 Question: "Which areas must agents never edit?"
 Options: "Only the kit defaults (.godot, *.import, *.uid, project.godot, export_presets.cfg, third-party addons)" (Recommended) / "Kit defaults plus folders I will name" / "Kit defaults, and no scene/resource edits by agents"
 
+## Q-settings -> `{{project_rules}}`
+Question: "May agents change input actions, autoloads, the main scene and export presets, and build exports (only through the kit tools)?"
+Options: "Yes, through ack-project-settings and ack-export" (Recommended) / "No: project.godot and exports stay user-only"
+If "No": add a **user** step to the plan: `git config ack.projectSettings readonly`.
+
 ## Q-git -> CLAUDE.md project rules (git)
 Question: "Which git model does this project use?"
 Options: the detected model (Recommended; `develop` present means gitflow-lite) / "Gitflow-lite" / "Trunk-based"

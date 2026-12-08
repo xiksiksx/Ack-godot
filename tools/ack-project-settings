@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""ack-project-settings: the only way agents change `project.godot` (offline, no editor needed).
+
+Usage:
+  ack-project-settings show [<section>]                print sections/keys (read-only)
+  ack-project-settings input list                      input actions and their events (read-only)
+  ack-project-settings input add <action> <event>... [--deadzone <f>]
+                                                       create the action or add events to it (duplicates skipped)
+  ack-project-settings input remove <action> [<event>...]
+                                                       remove the events given, or the whole action
+  ack-project-settings autoload add <Name> <res://path.gd|.tscn>
+  ack-project-settings autoload remove <Name>
+  ack-project-settings main-scene <res://scene.tscn>
+  ack-project-settings layer <2d_physics|2d_render|3d_physics|3d_render|2d_navigation|3d_navigation|avoidance> <1-32> <name>
+  ack-project-settings check-change <path> <old-rev> <new-rev|--cached|--worktree>
+                                                       used by ack-git / ack-integrate: exit 0 when the change of
+                                                       project.godot or export_presets.cfg stays inside the allowlist
+Events: key:<K> (physical key, layout independent: key:W, key:Space, key:Up, key:F1, key:Shift),
+        keylabel:<K> (key by printed label), mouse:<left|right|middle|wheel_up|wheel_down|N>,
+        joy:<button index 0-20 | a|b|x|y|lb|rb|back|start|ls|rs|dpad_up|dpad_down|dpad_left|dpad_right>,
+        joyaxis:<lx|ly|rx|ry|lt|rt|N><+|->   (e.g. joyaxis:lx-  = left stick left).
+Allowlist (anything else in project.godot stays a user step in the editor): [input], [autoload], [layer_names],
+application/run/main_scene. `git config ack.projectSettings readonly` (user) turns all project.godot edits off.
+Writes in Godot's own text format; open the project once in the editor (or run the gate) to confirm it loads."""
+import os
+import re
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import ack_godot as g  # noqa: E402
+
+ALLOWED_SECTIONS = ("input", "autoload", "layer_names")
+ALLOWED_KEYS = (("application", "run/main_scene"),)
+ACTION_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
+NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+SECRET_RE = re.compile(r'(?i)^[^=]*(password|keystore/release_user|script_encryption_key|api_key|private_key)[^=]*="[^"]+"')
+
+SPECIAL = 1 << 22
+_SPECIAL = ["escape", "tab", "backtab", "backspace", "enter", "kp_enter", "insert", "delete", "pause", "print",
+            "sysreq", "clear", "home", "end", "left", "up", "right", "down", "pageup", "pagedown", "shift", "ctrl",
+            "meta", "alt", "capslock", "numlock", "scrolllock"]
+KEYS = {name: SPECIAL | (i + 1) for i, name in enumerate(_SPECIAL)}
+KEYS.update({"f%d" % n: SPECIAL | (0x1B + n) for n in range(1, 13)})
+KEYS.update({"kp_%d" % n: SPECIAL | (0x86 + n) for n in range(10)})  # KEY_KP_0 = SPECIAL | 0x86
+KEYS.update({"space": 32, "minus": 45, "equal": 61, "comma": 44, "period": 46, "slash": 47,
+             "semicolon": 59, "apostrophe": 39, "bracketleft": 91, "bracketright": 93, "backslash": 92,
+             "quoteleft": 96})
+KEYS.update({chr(c).lower(): c for c in range(ord("A"), ord("Z") + 1)})
+KEYS.update({str(d): 48 + d for d in range(10)})
+KEY_NAMES = {v: k for k, v in KEYS.items()}
+KEYS.update({"return": SPECIAL | 5, "esc": SPECIAL | 1, "control": SPECIAL | 0x16, "pgup": SPECIAL | 0x13,
+             "pgdown": SPECIAL | 0x14})
+MOUSE = {"left": 1, "right": 2, "middle": 3, "wheel_up": 4, "wheel_down": 5, "wheel_left": 6, "wheel_right": 7}
+JOY = {"a": 0, "b": 1, "x": 2, "y": 3, "back": 4, "guide": 5, "start": 6, "ls": 7, "rs": 8, "lb": 9, "rb": 10,
+       "dpad_up": 11, "dpad_down": 12, "dpad_left": 13, "dpad_right": 14}
+AXES = {"lx": 0, "ly": 1, "rx": 2, "ry": 3, "lt": 4, "rt": 5}
+LAYERS = ("2d_render", "2d_physics", "2d_navigation", "3d_render", "3d_physics", "3d_navigation", "avoidance")
+
+
+def die(msg, code=1):
+    print("ack-project-settings: " + msg, file=sys.stderr)
+    sys.exit(code)
+
+
+def project_file():
+    root = g.project_root() or die("no project.godot found (git config ack.godotProject <dir> sets it)")
+    return root, os.path.join(root, "project.godot")
+
+
+def require_writable():
+    r = subprocess.run(["git", "config", "--get", "ack.projectSettings"], capture_output=True, text=True)
+    if r.stdout.strip() == "readonly":
+        die("project.godot is read-only in this project (git config ack.projectSettings readonly); "
+            "ask the user to make the change in the editor")
+
+
+# --- events -----------------------------------------------------------------------------------------------------
+def event(spec):
+    """'key:W' -> Object(...) text, in the property syntax Godot uses for project.godot."""
+    kind, _, arg = spec.partition(":")
+    kind, low = kind.lower(), arg.lower()
+    if kind in ("key", "keylabel"):
+        code = KEYS.get(low)
+        if code is None and len(arg) == 1 and 33 <= ord(arg) < 127:
+            code = ord(arg.upper())
+        if code is None:
+            die("unknown key '%s' (letters, digits, space, enter, escape, tab, up/down/left/right, shift, ctrl, alt, "
+                "f1-f12, kp_0-kp_9, ...)" % arg)
+        field = "physical_keycode" if kind == "key" else "keycode"
+        return ('Object(InputEventKey,"resource_local_to_scene":false,"resource_name":"","device":-1,"window_id":0,'
+                '"alt_pressed":false,"shift_pressed":false,"ctrl_pressed":false,"meta_pressed":false,"pressed":false,'
+                '"keycode":%d,"physical_keycode":%d,"key_label":0,"unicode":0,"location":0,"echo":false,"script":null)'
+                % (code if field == "keycode" else 0, code if field == "physical_keycode" else 0))
+    if kind == "mouse":
+        idx = MOUSE.get(low, int(arg) if arg.isdigit() else None)
+        idx is not None or die("unknown mouse button '%s' (%s or a number)" % (arg, "|".join(MOUSE)))
+        return ('Object(InputEventMouseButton,"resource_local_to_scene":false,"resource_name":"","device":-1,'
+                '"window_id":0,"alt_pressed":false,"shift_pressed":false,"ctrl_pressed":false,"meta_pressed":false,'
+                '"button_mask":0,"position":Vector2(0, 0),"global_position":Vector2(0, 0),"factor":1.0,'
+                '"button_index":%d,"canceled":false,"pressed":false,"double_click":false,"script":null)' % idx)
+    if kind == "joy":
+        idx = JOY.get(low, int(arg) if arg.isdigit() else None)
+        idx is not None or die("unknown joypad button '%s' (%s or 0-20)" % (arg, "|".join(JOY)))
+        return ('Object(InputEventJoypadButton,"resource_local_to_scene":false,"resource_name":"","device":-1,'
+                '"button_index":%d,"pressure":0.0,"pressed":false,"script":null)' % idx)
+    if kind == "joyaxis":
+        m = re.match(r"^([a-z]+|\d+)([+-])$", low) or die("joyaxis needs <axis><+|->, e.g. joyaxis:lx-")
+        axis = AXES.get(m.group(1), int(m.group(1)) if m.group(1).isdigit() else None)
+        axis is not None or die("unknown joypad axis '%s' (%s or a number)" % (m.group(1), "|".join(AXES)))
+        return ('Object(InputEventJoypadMotion,"resource_local_to_scene":false,"resource_name":"","device":-1,'
+                '"axis":%d,"axis_value":%s,"script":null)' % (axis, "1.0" if m.group(2) == "+" else "-1.0"))
+    die("unknown event '%s' (key:, keylabel:, mouse:, joy:, joyaxis:)" % spec)
+
+
+def event_id(obj):
+    """Identity of an event Object(...) text: class plus the fields that select the input."""
+    cls = re.match(r"\s*Object\((\w+)", obj)
+    cls = cls.group(1) if cls else obj.strip()
+    fields = []
+    for f in ("keycode", "physical_keycode", "key_label", "button_index", "axis", "axis_value"):
+        m = re.search(r'"%s":\s*(-?[\d.]+)' % f, obj)
+        if m:
+            fields.append("%s=%s" % (f, float(m.group(1))))
+    return cls + "(" + ",".join(fields) + ")"
+
+
+def describe(obj):
+    cls = (re.match(r"\s*Object\((\w+)", obj) or [None, "?"])[1]
+
+    def num(f):
+        m = re.search(r'"%s":\s*(-?[\d.]+)' % f, obj)
+        return float(m.group(1)) if m else 0
+
+    if cls == "InputEventKey":
+        phys, code = int(num("physical_keycode")), int(num("keycode")) or int(num("key_label"))
+        c = phys or code
+        name = KEY_NAMES.get(c, str(c))
+        return ("key:" if phys else "keylabel:") + (name.upper() if len(name) == 1 else name)
+    if cls == "InputEventMouseButton":
+        i = int(num("button_index"))
+        return "mouse:" + next((k for k, v in MOUSE.items() if v == i), str(i))
+    if cls == "InputEventJoypadButton":
+        i = int(num("button_index"))
+        return "joy:" + next((k for k, v in JOY.items() if v == i), str(i))
+    if cls == "InputEventJoypadMotion":
+        a = int(num("axis"))
+        return "joyaxis:%s%s" % (next((k for k, v in AXES.items() if v == a), str(a)), "+" if num("axis_value") > 0 else "-")
+    return cls
+
+
+def parse_action(raw):
+    """Value text of an action -> (deadzone text, [event Object(...) texts])."""
+    dz = re.search(r'"deadzone":\s*([-\d.]+)', raw)
+    m = re.search(r'"events":\s*\[(.*)\]\s*\}\s*$', raw, re.S)
+    events = [e.strip() for e in g.split_top(m.group(1))] if m else []
+    return (dz.group(1) if dz else "0.2"), [e for e in events if e]
+
+
+def action_text(deadzone, events):
+    return '{\n"deadzone": %s,\n"events": [%s]\n}' % (deadzone, "\n, ".join(events))
+
+
+# --- commands ---------------------------------------------------------------------------------------------------
+def cmd_show(args):
+    _, path = project_file()
+    cfg = g.Cfg.load(path)
+    for name, items in cfg.sections:
+        if args and name != args[0]:
+            continue
+        print("[%s]" % name)
+        for k, raw in items:
+            if k is not None:
+                v = raw.split("=", 1)[1]
+                print("  %s = %s" % (k, v if "\n" not in v else v.split("\n", 1)[0] + " ..."))
+
+
+def cmd_input(args):
+    args or die("usage: input list | add <action> <event>... | remove <action> [<event>...]")
+    root, path = project_file()
+    cfg = g.Cfg.load(path)
+    sub, rest = args[0], args[1:]
+    if sub == "list":
+        keys = cfg.keys("input")
+        if not keys:
+            print("(no custom input actions; built-in ui_* actions exist)")
+        for k in keys:
+            dz, evs = parse_action(cfg.get("input", k))
+            print("%s  deadzone=%s  %s" % (k, dz, " ".join(describe(e) for e in evs) or "(no events)"))
+        return
+    require_writable()
+    deadzone = None
+    if "--deadzone" in rest:
+        i = rest.index("--deadzone")
+        (i + 1 < len(rest)) or die("--deadzone needs a value")
+        try:
+            deadzone = "%s" % float(rest[i + 1])
+        except ValueError:
+            die("--deadzone needs a number")
+        rest = rest[:i] + rest[i + 2:]
+    rest or die("usage: input %s <action> <event>..." % sub)
+    action, specs = rest[0], rest[1:]
+    ACTION_RE.match(action) or die("action name '%s': use letters, digits and _ (e.g. move_left)" % action)
+    if sub == "add":
+        if action.startswith("ui_") and cfg.get("input", action) is None:
+            print("note: '%s' overrides the built-in action; its default events are replaced" % action)
+        specs or die("give at least one event, e.g. key:A key:Left joyaxis:lx-")
+        cur = cfg.get("input", action)
+        dz, evs = parse_action(cur) if cur is not None else ("0.2", [])
+        have = {event_id(e) for e in evs}
+        added = []
+        for s in specs:
+            e = event(s)
+            if event_id(e) not in have:
+                evs.append(e)
+                have.add(event_id(e))
+                added.append(s)
+        cfg.set("input", action, action_text(deadzone or dz, evs))
+        cfg.save(path)
+        print("ok  input %s: %s" % (action, ("added " + " ".join(added)) if added else "nothing new"))
+    elif sub == "remove":
+        cur = cfg.get("input", action)
+        cur is not None or die("no input action '%s' in project.godot" % action)
+        if not specs:
+            cfg.remove("input", action)
+            cfg.save(path)
+            print("ok  input %s removed" % action)
+            return
+        dz, evs = parse_action(cur)
+        drop = {event_id(event(s)) for s in specs}
+        keep = [e for e in evs if event_id(e) not in drop]
+        cfg.set("input", action, action_text(deadzone or dz, keep))
+        cfg.save(path)
+        print("ok  input %s: %d event(s) removed" % (action, len(evs) - len(keep)))
+    else:
+        die("unknown input command '%s'" % sub)
+
+
+def res_exists(root, res):
+    res.startswith("res://") or die("'%s' is not a res:// path" % res)
+    os.path.isfile(g.to_fs(res, root)) or die("%s does not exist" % res)
+
+
+def cmd_autoload(args):
+    require_writable()
+    root, path = project_file()
+    cfg = g.Cfg.load(path)
+    if len(args) == 3 and args[0] == "add":
+        name, res = args[1], args[2]
+        NAME_RE.match(name) or die("autoload name '%s': use PascalCase letters/digits (e.g. GameState)" % name)
+        res = g.to_res(res, root)
+        res.endswith((".gd", ".tscn", ".scn")) or die("autoloads are .gd scripts or .tscn scenes")
+        res_exists(root, res)
+        cfg.set("autoload", name, g.quote("*" + res))
+        cfg.save(path)
+        print("ok  autoload %s = %s (global singleton)" % (name, res))
+    elif len(args) == 2 and args[0] == "remove":
+        cfg.remove("autoload", args[1]) or die("no autoload '%s'" % args[1])
+        cfg.save(path)
+        print("ok  autoload %s removed" % args[1])
+    else:
+        die("usage: autoload add <Name> <res://path> | autoload remove <Name>")
+
+
+def cmd_main_scene(args):
+    require_writable()
+    len(args) == 1 or die("usage: main-scene <res://scene.tscn>")
+    root, path = project_file()
+    res = g.to_res(args[0], root)
+    res.endswith((".tscn", ".scn")) or die("the main scene must be a .tscn/.scn file")
+    res_exists(root, res)
+    cfg = g.Cfg.load(path)
+    cfg.set("application", "run/main_scene", g.quote(res))
+    cfg.save(path)
+    print("ok  main scene = %s (F5 runs it)" % res)
+
+
+def cmd_layer(args):
+    require_writable()
+    len(args) == 3 or die("usage: layer <%s> <1-32> <name>" % "|".join(LAYERS))
+    kind, n, name = args
+    kind in LAYERS or die("layer kind must be one of: " + ", ".join(LAYERS))
+    (n.isdigit() and 1 <= int(n) <= 32) or die("layer number must be 1-32")
+    _, path = project_file()
+    cfg = g.Cfg.load(path)
+    cfg.set("layer_names", "%s/layer_%s" % (kind, n), g.quote(name))
+    cfg.save(path)
+    print("ok  layer_names %s/layer_%s = %s" % (kind, n, name))
+
+
+def git_text(rev, path, top):
+    if rev == "--worktree":
+        p = os.path.join(top, path)
+        return open(p, encoding="utf-8").read() if os.path.isfile(p) else None
+    spec = (":" if rev == "--cached" else rev + ":") + path
+    r = subprocess.run(["git", "show", spec], capture_output=True, text=True, cwd=top)
+    return r.stdout if r.returncode == 0 else None
+
+
+def cmd_check_change(args):
+    len(args) == 3 or die("usage: check-change <path> <old-rev> <new-rev|--cached|--worktree>", 2)
+    path, old_rev, new_rev = args
+    top = g.git_top()
+    old, new = git_text(old_rev, path, top), git_text(new_rev, path, top)
+    base = os.path.basename(path)
+    readonly = subprocess.run(["git", "config", "--get", "ack.projectSettings"], capture_output=True,
+                              text=True).stdout.strip() == "readonly"
+    bad = []
+    if readonly:
+        bad.append("project settings are read-only here (git config ack.projectSettings readonly)")
+    elif base == "export_presets.cfg":
+        for line in (new or "").splitlines():
+            if SECRET_RE.match(line):
+                bad.append("secret-looking value: " + line.split("=", 1)[0] +
+                           " (keep secrets in .godot/export_credentials.cfg, set them in the editor)")
+    elif base == "project.godot":
+        if old is None or new is None:
+            bad.append("project.godot added or deleted")
+        else:
+            a, b = g.Cfg(old).entries(), g.Cfg(new).entries()
+            for key in sorted(set(a) | set(b)):
+                if a.get(key) == b.get(key):
+                    continue
+                if key[0] in ALLOWED_SECTIONS or key in ALLOWED_KEYS:
+                    continue
+                bad.append("%s %s" % ("[%s]" % key[0] if key[0] else "(top)", key[1]))
+    else:
+        bad.append("not a settings file")
+    if bad:
+        print("%s: change outside what agents may edit (input, autoload, layer_names, run/main_scene):" % path)
+        for b in bad:
+            print("  " + b)
+        sys.exit(1)
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(__doc__)
+        return 0 if argv else 2
+    cmds = {"show": cmd_show, "input": cmd_input, "autoload": cmd_autoload, "main-scene": cmd_main_scene,
+            "layer": cmd_layer, "check-change": cmd_check_change}
+    cmd = cmds.get(argv[0]) or die("unknown command '%s' (see --help)" % argv[0], 2)
+    cmd(argv[1:])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

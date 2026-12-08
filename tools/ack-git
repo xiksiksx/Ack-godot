@@ -42,19 +42,34 @@ require_bootstrap() {
   [[ "$(bootstrap_state "$base")" != missing ]] && return 0
   die "bootstrap not merged: '$BOOT_MARKER' is not on '$base'. Finish /ack-bootstrap and merge '$BOOT_BRANCH' into '$base' first (run: .claude/ack/tools/ack-doctor). Waiver (user only): git config ack.bootstrapWaived true"
 }
-# Protected paths (Godot): .godot/ (editor cache), project.godot and export_presets.cfg (any change: ask the user),
-# and existing *.import / *.uid sidecars (modify/delete). Allowed, as the Godot editor itself produces them: added
+# Protected paths (Godot): .godot/ (editor cache), existing *.import / *.uid sidecars (modify/delete), and
+# project.godot / export_presets.cfg except changes `ack-project-settings check-change` accepts (input map, autoloads,
+# layer names, main scene; export presets without secrets). Allowed, as the Godot editor itself produces them: added
 # *.import/*.uid, pure renames (R100: uid kept, e.g. a FileSystem-dock move) and deleting a sidecar whose asset no
 # longer exists. Guards commits only, not on-disk edits.
 is_sidecar() { [[ "$1" == *.import || "$1" == *.uid ]]; }
 sidecar_asset() { local a="${1%.import}"; [[ "$a" == "$1" ]] && a="${1%.uid}"; echo "$a"; }
-is_settings() { [[ "$1" =~ (^|/)\.godot(/|$) || "$1" =~ (^|/)(project\.godot|export_presets\.cfg)$ ]]; }
+is_cache() { [[ "$1" =~ (^|/)\.godot(/|$) ]]; }
+is_settings() { [[ "$1" =~ (^|/)(project\.godot|export_presets\.cfg)$ ]]; }
+# $1 status, $2 path, $3 old rev, $4 new rev|--cached|--worktree; prints the reason when refused.
+settings_ok() {
+  case "$1" in
+    M) ;;
+    A) [[ "$2" == *export_presets.cfg ]] || { echo "project.godot added"; return 1; } ;;
+    *) echo "settings file deleted or renamed"; return 1 ;;
+  esac
+  "$TOOLS_DIR/ack-project-settings" check-change "$2" "$3" "$4"
+}
 check_protected() {
-  local bad="" s p q a cached=0 arg
-  for arg in "$@"; do [[ "$arg" == "--cached" ]] && cached=1; done
+  local bad="" s p q a cached=0 arg ref="" why
+  for arg in "$@"; do [[ "$arg" == "--cached" ]] && cached=1 || ref="$arg"; done
   while IFS=$'\t' read -r s p q; do
     [[ -n "$s" ]] || continue
-    if is_settings "$p" || is_settings "${q:-}"; then bad+="$p"$'\n'; continue; fi
+    if is_cache "$p" || is_cache "${q:-}"; then bad+="$p"$'\n'; continue; fi
+    if is_settings "$p" || is_settings "${q:-}"; then
+      why="$(settings_ok "${s:0:1}" "$p" "$ref" "$([[ $cached -eq 1 ]] && echo --cached || echo --worktree)" 2>&1)" || bad+="$p: ${why//$'\n'/ }"$'\n'
+      continue
+    fi
     is_sidecar "$p" || is_sidecar "${q:-}" || continue
     case "${s:0:1}" in
       A) ;;
@@ -64,7 +79,7 @@ check_protected() {
       *) bad+="$p"$'\n' ;;
     esac
   done < <(git diff --name-status -M100% "$@")
-  [[ -z "$bad" ]] || die "protected paths changed (.godot/, project.godot, export_presets.cfg, edited *.import/*.uid, a sidecar deleted while its asset exists); ask the user instead:"$'\n'"${bad%$'\n'}"
+  [[ -z "$bad" ]] || die "protected paths changed (.godot/, edited *.import/*.uid, a sidecar deleted while its asset exists, project.godot outside input/autoload/layer_names/main_scene, export presets with secrets); ask the user instead:"$'\n'"${bad%$'\n'}"
 }
 reject_forbidden() { [[ "$(git config --bool ack.allowCoAuthor 2>/dev/null || true)" == "true" ]] && return 0; ! printf '%s' "$1" | grep -Eqi "$FORBIDDEN_RE" || die "Co-authored-by: Claude/Copilot trailers are forbidden in commit messages (user-only opt-in: git config ack.allowCoAuthor true)"; }
 

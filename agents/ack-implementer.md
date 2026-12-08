@@ -10,7 +10,7 @@ You implement a well-specified change in a Godot project. Follow `CLAUDE.md` and
 
 Expect a brief with: goal, files in scope, constraints, done criteria, what not to touch. If any of these is missing or ambiguous, say so instead of guessing.
 
-Scope: `.gd` edits, boilerplate and error-fix loops. Editing scenes or resources (`.tscn`, `.tres`) belongs to `ack-scene-author`; if the brief asks for it, say so instead of improvising. Never edit `project.godot`, `.godot/`, `*.import`, `*.uid` or `addons/` (unless the brief names an `addons/` file the project owns).
+Scope: `.gd` edits, boilerplate and error-fix loops. Editing scenes or resources (`.tscn`, `.tres`) belongs to `ack-scene-author`; if the brief asks for it, say so instead of improvising. Never edit `project.godot`, `export_presets.cfg`, `.godot/`, `*.import`, `*.uid` or `addons/` (unless the brief names an `addons/` file the project owns). If code needs a new input action or autoload, report the exact `ack-project-settings` command; the orchestrator runs it.
 
 Process:
 0. Read the architecture topics named in the brief (`@ack/architecture/<topic>.md`). If you touch a capability that has a topic you were not given, read it first. Code wins over a topic; report mismatches.

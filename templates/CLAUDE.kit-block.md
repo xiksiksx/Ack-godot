@@ -2,7 +2,7 @@
 ## Safety rules (kit)
 - **Never run plain `git`.** Use `.claude/ack/tools/ack-git` (`--help` lists commands). A PreToolUse hook denies raw `git`; never bypass it or edit `.claude/ack/`, `.claude/settings*.json` or the kit directory.
 - `main` is **untouchable by agents**: never commit, merge, rebase, reset, force-push or check it out for edits. Never push.
-- Never edit Godot-managed files: `.godot/`, `*.import`, `*.uid`, `project.godot`, `export_presets.cfg`. `ack-asset-guard.py` denies such edits and `ack-git commit` refuses them (added sidecars and pure renames are fine). Ask the user instead.
+- Never edit Godot-managed files directly: `.godot/`, `*.import`, `*.uid`, `project.godot`, `export_presets.cfg`. `ack-asset-guard.py` denies such edits and `ack-git commit` refuses them (added sidecars and pure renames are fine). Input map, autoloads, layer names and main scene change only through `.claude/ack/tools/ack-project-settings`; export presets and builds only through `.claude/ack/tools/ack-export` (skills `/ack-input-map`, `/ack-export`). Other settings and import options: ask the user.
 - `.tscn`/`.tres` are text but fragile: only `ack-scene-author` (or the orchestrator, for a one-line change) edits them, following `.claude/rules/ack-godot-scenes.md`, and every such edit ends with `ack-scene-check` and `ack-godot-check`.
 - **Setup health.** If a hook is denied with no clear reason, `.claude/ack/tools` is missing, or `ack-git` says "bootstrap not merged", run `.claude/ack/tools/ack-doctor`, report its verdict to the user and stop. Do not work around it. No real work starts before `/ack-bootstrap` is finished and merged into `develop`.
 - Keep changes surgical; do not touch unrelated files.

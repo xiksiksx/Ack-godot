@@ -84,6 +84,9 @@ ash allow "cat project.godot"
 ash allow "grep -n autoload project.godot"
 ash allow ".claude/ack/tools/ack-godot-check --all > /dev/null"
 ash allow "ls .godot"
+ash allow ".claude/ack/tools/ack-project-settings input add jump key:Space joy:a"
+ash allow ".claude/ack/tools/ack-export run all"
+ash deny  "cp /tmp/x.godot project.godot"
 ash allow "echo uid > notes.txt"
 
 # ---------- scratch copy of the kit, linked to itself (maintainer mode)
