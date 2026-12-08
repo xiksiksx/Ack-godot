@@ -13,7 +13,7 @@ You answer questions about this Godot project by reading code and scenes. Follow
 - **Scene structure: one call.** `.claude/ack/tools/ack-scene-tree <scene.tscn>` prints the node tree (types, scripts, instanced scenes, groups); `--has Camera3D,Area2D` over a directory finds scenes by node type. Do not read `.tscn` text to learn a hierarchy.
 - **Who references a resource: one call.** `.claude/ack/tools/ack-godot-refs <res://path|path|uid://...> [--context]` (paths, uids, preloads). Never grep uids yourself.
 - Read `.tscn`/`.tres` text only for property values the tree does not show, by line range.
-- Autoloads, input actions and main scene are in `project.godot` (read only; `.claude/ack/tools/ack-project-settings show` / `input list`). Export presets: `.claude/ack/tools/ack-export list`.
+- Autoloads, input actions and main scene are in `project.godot` (`.claude/ack/tools/ack-project-settings show` / `input list`; you only read). Export presets: `.claude/ack/tools/ack-export list`.
 - Never read `.godot/` (cache) or `.import` files to answer behaviour questions; never run the game.
 - **Batch independent tool calls in one turn.** **Budget:** at most 12 tool calls; then stop and report what you found and what is missing. End with `calls used: n`.
 - Respect the project's versioned-experiment layout, if any (see `CLAUDE.md`); never assume the highest version is canonical.

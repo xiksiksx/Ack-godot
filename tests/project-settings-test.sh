@@ -73,7 +73,10 @@ git checkout -q -- project.godot
 "$S" input add jump key:Space >/dev/null; git add project.godot
 ok  "check-change accepts input"         "$S" check-change project.godot HEAD --cached
 sed -i 's/gl_compatibility"$/forward_plus"/' project.godot; git add project.godot
-has "check-change names the bad key"     '\[rendering\] renderer/rendering_method' "$S" check-change project.godot HEAD --cached
+ok  "check-change accepts any setting"   "$S" check-change project.godot HEAD --cached
+git config ack.projectSettings readonly
+has "check-change refuses when locked"   'readonly'                          "$S" check-change project.godot HEAD --cached
+git config --unset ack.projectSettings
 git checkout -q HEAD -- project.godot
 git config ack.projectSettings readonly
 no  "readonly: input add refused"        "$S" input add jump key:Space

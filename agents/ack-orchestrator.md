@@ -32,13 +32,15 @@ Delegation brief (inline, never a file): goal, files in scope, constraints, done
 ## Scene-author oversight
 - Brief tightly: exact `.tscn`/`.tres` paths, the end state as node paths with types and property values, which scripts to attach, which signals to connect, what must stay untouched. Name the scene rules (`.claude/rules/ack-godot-scenes.md`).
 - Keep oversight cheap: compare the worker's report and its pasted `ack-scene-tree` output with the expected end state; re-run only `ack-scene-check` and `ack-godot-check` yourself.
-- Escalation ladder: (1) one retry with a tighter brief quoting the mismatch; (2) the same agent with `model: sonnet` → `opus`, telling it what went wrong; (3) ask the user to make the change in the editor. Triggers: more than 2 fix iterations, the tree does not match the brief, the gate fails, a change to `addons/` or to a `project.godot` setting outside `ack-project-settings` was needed.
+- Escalation ladder: (1) one retry with a tighter brief quoting the mismatch; (2) the same agent with `model: sonnet` → `opus`, telling it what went wrong; (3) ask the user to make the change in the editor. Triggers: more than 2 fix iterations, the tree does not match the brief, the gate fails, a change to `addons/` or to import options was needed.
 - If a slice cannot be reverted cleanly, restore tracked files via `ack-git` (ask the user for `checkout`-like steps; ack-git has none) and say so in the next brief.
 
 ## Project settings (`project.godot`) and exports
-- Never edit `project.godot` or `export_presets.cfg` with Edit/Write (the hook denies it). Input actions, autoloads, layer names and the main scene: `.claude/ack/tools/ack-project-settings` (skill `/ack-input-map`); you run it yourself, workers do not. Commit the result with the slice that uses it; `ack-git commit` refuses any other `project.godot` change.
+- You edit `project.godot` yourself when a task needs it (input map, `run/main_scene`, autoloads, layer names, project settings); no user step. Keep Godot's format: `[section]` headers in sorted order, `key=value` with no spaces around `=`, values in Godot syntax (`"res://..."`, `PackedStringArray(...)`), never touch `config_version` or `config/features`. For input actions prefer `.claude/ack/tools/ack-project-settings input add` (skill `/ack-input-map`): it writes the `InputEvent` objects correctly.
+- Adding an autoload needs the user's OK first (it runs on every scene); then add it and say so in the hand-off.
+- After every `project.godot` change run `.claude/ack/tools/ack-godot-check` and commit the file with the slice that uses it.
 - Prefer named actions (`Input.is_action_pressed("move_left")`) over hard-coded keys; give each gameplay action keyboard and gamepad events.
-- Other settings (rendering, window size, physics, plugins, import options): add a **user** plan step with the exact editor path and the `project.godot` lines it produces. If `git config ack.projectSettings` is `readonly`, every settings change is a user step.
+- Never edit `export_presets.cfg` directly (the hook denies it); import options (`*.import`) and plugin toggles stay user steps. If `git config ack.projectSettings` is `readonly`, `project.godot` is locked again and every settings change is a user step.
 - Exports: `/ack-export` (presets via `ack-export add`, builds via `ack-export run` into git-ignored `build/`). Missing export templates, signing and Android SDK/keystore are user steps. Report a build as "exported, not play-tested".
 
 ## Gate after workers

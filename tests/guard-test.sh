@@ -69,7 +69,8 @@ run "$GG" false false allow Edit "{\"file_path\":\"$p/player/player.gd\"}"
 git checkout -q develop && echo x > @ack/bootstrap-done && git add @ack && git commit -qm boot
 run "$GG" false false allow Edit "{\"file_path\":\"$p/player/player.gd\"}"
 
-aedit deny  Edit  "$p/project.godot"
+aedit allow Edit  "$p/project.godot"
+aedit allow Write "$p/project.godot"
 aedit deny  Write "$p/.godot/editor/x.cfg"
 aedit deny  Edit  "$p/player/player.gd.uid"
 aedit deny  Write "icon.svg.import"
@@ -77,7 +78,13 @@ aedit deny  Edit  "$p/export_presets.cfg"
 aedit allow Edit  "$p/player/player.tscn"
 aedit allow Edit  "$p/my.godot.notes.md"
 aedit allow Write "$p/game.gd"
+ash allow "sed -i s/a/b/ project.godot"
+ash deny  "sed -i s/a/b/ export_presets.cfg"
+git config ack.projectSettings readonly
+aedit deny  Edit  "$p/project.godot"
 ash deny  "sed -i s/a/b/ project.godot"
+aedit allow Edit  "$p/game.gd"
+git config --unset ack.projectSettings
 ash deny  "rm -rf .godot"
 ash deny  "echo x > player/player.gd.uid"
 ash allow "cat project.godot"
@@ -86,7 +93,8 @@ ash allow ".claude/ack/tools/ack-godot-check --all > /dev/null"
 ash allow "ls .godot"
 ash allow ".claude/ack/tools/ack-project-settings input add jump key:Space joy:a"
 ash allow ".claude/ack/tools/ack-export run all"
-ash deny  "cp /tmp/x.godot project.godot"
+ash allow "cp /tmp/x.godot project.godot"
+ash deny  "cp /tmp/x.cfg export_presets.cfg"
 ash allow "echo uid > notes.txt"
 
 # ---------- scratch copy of the kit, linked to itself (maintainer mode)
