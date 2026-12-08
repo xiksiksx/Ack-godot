@@ -42,9 +42,10 @@ require_bootstrap() {
   [[ "$(bootstrap_state "$base")" != missing ]] && return 0
   die "bootstrap not merged: '$BOOT_MARKER' is not on '$base'. Finish /ack-bootstrap and merge '$BOOT_BRANCH' into '$base' first (run: .claude/ack/tools/ack-doctor). Waiver (user only): git config ack.bootstrapWaived true"
 }
-# Protected paths (Godot): .godot/ (editor cache), existing *.import / *.uid sidecars (modify/delete), and
-# project.godot / export_presets.cfg except changes `ack-project-settings check-change` accepts (input map, autoloads,
-# layer names, main scene; export presets without secrets). Allowed, as the Godot editor itself produces them: added
+# Protected paths (Godot): .godot/ (editor cache), existing *.import / *.uid sidecars (modify/delete), deleting or
+# renaming project.godot / export_presets.cfg, and changes `ack-project-settings check-change` refuses (export presets
+# with secrets; any project.godot change when the user set git config ack.projectSettings readonly). Other
+# project.godot changes pass. Allowed, as the Godot editor itself produces them: added
 # *.import/*.uid, pure renames (R100: uid kept, e.g. a FileSystem-dock move) and deleting a sidecar whose asset no
 # longer exists. Guards commits only, not on-disk edits.
 is_sidecar() { [[ "$1" == *.import || "$1" == *.uid ]]; }
@@ -54,8 +55,7 @@ is_settings() { [[ "$1" =~ (^|/)(project\.godot|export_presets\.cfg)$ ]]; }
 # $1 status, $2 path, $3 old rev, $4 new rev|--cached|--worktree; prints the reason when refused.
 settings_ok() {
   case "$1" in
-    M) ;;
-    A) [[ "$2" == *export_presets.cfg ]] || { echo "project.godot added"; return 1; } ;;
+    M|A) ;;
     *) echo "settings file deleted or renamed"; return 1 ;;
   esac
   "$TOOLS_DIR/ack-project-settings" check-change "$2" "$3" "$4"
@@ -79,7 +79,7 @@ check_protected() {
       *) bad+="$p"$'\n' ;;
     esac
   done < <(git diff --name-status -M100% "$@")
-  [[ -z "$bad" ]] || die "protected paths changed (.godot/, edited *.import/*.uid, a sidecar deleted while its asset exists, project.godot outside input/autoload/layer_names/main_scene, export presets with secrets); ask the user instead:"$'\n'"${bad%$'\n'}"
+  [[ -z "$bad" ]] || die "protected paths changed (.godot/, edited *.import/*.uid, a sidecar deleted while its asset exists, project.godot deleted or locked, export presets with secrets); ask the user instead:"$'\n'"${bad%$'\n'}"
 }
 reject_forbidden() { [[ "$(git config --bool ack.allowCoAuthor 2>/dev/null || true)" == "true" ]] && return 0; ! printf '%s' "$1" | grep -Eqi "$FORBIDDEN_RE" || die "Co-authored-by: Claude/Copilot trailers are forbidden in commit messages (user-only opt-in: git config ack.allowCoAuthor true)"; }
 

@@ -23,8 +23,8 @@ ack-integrate --user-requested [--allow-sidecar-deletes] --strategy squash|merge
   <summary> must describe the END RESULT of the branch (what it changes now), not the back-and-forth.
   Deleting a *.import/*.uid whose asset is also gone is allowed. --allow-sidecar-deletes additionally accepts
   deleted sidecars whose asset still exists; pass it ONLY after the user explicitly authorized it. Edited
-  sidecars and .godot/ are never allowed; project.godot only for input/autoload/layer_names/main_scene changes,
-  export_presets.cfg only without secrets (see ack-project-settings check-change).
+  sidecars and .godot/ are never allowed; project.godot changes pass unless the user locked it
+  (git config ack.projectSettings readonly); export_presets.cfg only without secrets (ack-project-settings check-change).
   No Co-authored-by trailers. Only when the user asked.
 EOF
 }
@@ -67,14 +67,14 @@ fi
 
 # Same rules as ack-git commit: added *.import/*.uid, pure renames (R100) and deleting a sidecar whose asset
 # no longer exists on the branch are fine; .godot/ and edited sidecars are refused; project.godot and
-# export_presets.cfg pass only when `ack-project-settings check-change` accepts the change.
+# export_presets.cfg changes pass unless deleted/renamed or `ack-project-settings check-change` refuses them.
 bad=""; why=""
 mb="$(git merge-base "$BASE" "$src")"
 while IFS=$'\t' read -r s p q; do
   [[ -n "$s" ]] || continue
   if [[ "$p" =~ (^|/)\.godot(/|$) ]]; then bad+="$p"$'\n'; continue; fi
   if [[ "$p" =~ (^|/)(project\.godot|export_presets\.cfg)$ || "${q:-}" =~ (^|/)(project\.godot|export_presets\.cfg)$ ]]; then
-    if [[ "$s" == M || ( "$s" == A && "$p" == *export_presets.cfg ) ]] && why="$("$TOOLS_DIR/ack-project-settings" check-change "$p" "$mb" "$src" 2>&1)"; then continue; fi
+    if [[ "$s" == M || "$s" == A ]] && why="$("$TOOLS_DIR/ack-project-settings" check-change "$p" "$mb" "$src" 2>&1)"; then continue; fi
     bad+="$p${why:+: ${why//$'\n'/ }}"$'\n'; why=""; continue
   fi
   [[ "$p" == *.import || "$p" == *.uid || "${q:-}" == *.import || "${q:-}" == *.uid ]] || continue
@@ -86,7 +86,7 @@ while IFS=$'\t' read -r s p q; do
     *) bad+="$p"$'\n' ;;
   esac
 done < <(git diff --name-status -M100% "$BASE...$src")
-[[ -z "$bad" ]] || die "branch changes protected paths (.godot/, edited *.import/*.uid, a sidecar deleted while its asset exists, project.godot outside input/autoload/layer_names/main_scene, export presets with secrets); refusing. If the deletions are justified the user can authorize --allow-sidecar-deletes:"$'\n'"${bad%$'\n'}"
+[[ -z "$bad" ]] || die "branch changes protected paths (.godot/, edited *.import/*.uid, a sidecar deleted while its asset exists, project.godot deleted or locked, export presets with secrets); refusing. If the deletions are justified the user can authorize --allow-sidecar-deletes:"$'\n'"${bad%$'\n'}"
 
 # Dry-run the merge so a conflict is reported before anything is touched.
 if conflicts="$(git merge-tree --write-tree --name-only --no-messages "$BASE" "$src" 2>&1)"; then :; else

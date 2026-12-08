@@ -145,14 +145,13 @@ git checkout -q -- . && git reset -q --hard
 no "delete .uid, script stays"         bash -c "git rm -q new/a.gd.uid && '$G' commit -m t"
 git reset -q --hard
 printf 'config_version=5\n[rendering]\nx=1\n' > project.godot
-no "project.godot: other section refused" bash -c "git add -A && '$G' commit -m t"
-git reset -q --hard
+ok "project.godot: any setting passes"   bash -c "git add -A && '$G' commit -m t"
 printf 'config_version=5\n\n[autoload]\n\nG="*res://g.gd"\n\n[input]\n\njump={\n"deadzone": 0.2,\n"events": []\n}\n' > project.godot
 ok "project.godot: input/autoload pass"  bash -c "git add -A && '$G' commit -m t"
 printf 'config_version=5\n\n[autoload]\n\nG="*res://g.gd"\n' > project.godot
 ok "project.godot: input removal passes (-a)" bash -c "'$G' commit -a -m t"
-printf 'config_version=6\n\n[autoload]\n\nG="*res://g.gd"\n' > project.godot
-no "project.godot: config_version refused" bash -c "'$G' commit -a -m t"
+git rm -q project.godot
+no "project.godot: deletion refused"     bash -c "'$G' commit -m t"
 git reset -q --hard
 git config ack.projectSettings readonly
 printf 'config_version=5\n\n[autoload]\n\nH="*res://h.gd"\n' > project.godot
@@ -179,8 +178,11 @@ git checkout -q develop && printf 'png\n' > old/c.png && printf '[remap]\nuid="u
 mk fix/im-edit && printf '[remap]\nuid="uid://zz"\n' > old/c.png.import && git commit -qam edit
 no "integrate: edited .import refused" "$I" --user-requested -m "Result: import edited"
 no "integrate: edited .import refused even with flag" "$I" --user-requested --allow-sidecar-deletes -m "Result: import edited"
-mk fix/im-proj && printf 'config_version=5\nx=1\n' > project.godot && git commit -qam proj
-no "integrate: project.godot refused" "$I" --user-requested -m "Result: project settings changed"
+mk fix/im-proj && git rm -q project.godot && git commit -qm proj
+no "integrate: project.godot deletion refused" "$I" --user-requested -m "Result: project settings removed"
+git checkout -q develop && git branch -q -D fix/im-proj
+mk fix/im-set && printf 'config_version=5\n\n[display]\n\nwindow/size/viewport_width=640\n' > project.godot && git commit -qam set
+ok "integrate: project setting passes"   "$I" --user-requested -m "Result: viewport width set to 640"
 mk fix/im-input && printf 'config_version=5\n\n[input]\n\njump={\n"deadzone": 0.2,\n"events": []\n}\n' > project.godot && git commit -qam input
 ok "integrate: input map change passes" "$I" --user-requested -m "Result: jump action added to the input map"
 git checkout -q develop

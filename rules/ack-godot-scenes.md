@@ -22,7 +22,7 @@ Rules:
 - Node properties: `script = ExtResource("1_abcde")`, `groups=["enemies"]` in the header, `unique_name_in_owner = true` for `%Name` access. Instanced scenes: `[node name="Enemy" parent="." instance=ExtResource("2_xyz")]` without `type`; overrides of the instance's properties go below it.
 - Inherited scenes (`[node name="X" instance=ExtResource(...)]` as root) and editable children are fragile: change only overridden properties; anything structural goes to the user.
 - Renaming or moving a node breaks `$Path`/`get_node` in scripts, `NodePath` properties, `[connection]` lines and AnimationPlayer tracks: find them (`ack-godot-refs`, Grep for the old path) and fix them in the same slice, or do not rename.
-- Never edit binary `.scn`/`.res`, `.import`/`.uid` sidecars, `.godot/` or `project.godot` (input map, autoloads, main scene: `ack-project-settings`).
+- Never edit binary `.scn`/`.res`, `.import`/`.uid` sidecars or `.godot/`. `project.godot` follows the orchestrator rules (Godot format, `ack-godot-check` after each change).
 
 Minimal new scene (root Node2D with a script):
 ```

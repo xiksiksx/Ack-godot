@@ -25,8 +25,8 @@ The Godot editor does not need to be open. Agents check their work with the head
 
 ### Permission tiers
 - **Allowed freely (read-only):** the kit's read-only tools above, `godot --headless --version`, reading any project file.
-- **Allowed, through kit tools only:** input actions, autoloads, layer names and the main scene via `.claude/ack/tools/ack-project-settings` (`/ack-input-map`); export presets and headless exports into `build/` via `.claude/ack/tools/ack-export` (`/ack-export`). Commits re-check that `project.godot` changed only there.
-- **Ask the user first:** running the game or a scene (`godot --path . <scene>`), running `@tool`/`EditorScript` code, adding or updating anything under `addons/`, any other `project.godot` setting (rendering, window, physics, plugins: the user does it in the editor), signing or keystores.
+- **Allowed without asking:** editing `project.godot` (input map, `run/main_scene`, layers, project settings) in Godot's format, followed by `ack-godot-check`; input actions preferably via `.claude/ack/tools/ack-project-settings` (`/ack-input-map`); export presets and headless exports into `build/` via `.claude/ack/tools/ack-export` (`/ack-export`).
+- **Ask the user first:** adding an autoload, running the game or a scene (`godot --path . <scene>`), running `@tool`/`EditorScript` code, adding, updating or enabling anything under `addons/`, signing or keystores.
 - **Never:** raw `godot --export-*` (use `ack-export`), deleting `.godot/`, `--doctool`/`--convert-3to4` on the project, downloading binaries, export templates or plugins.
 
 ## Project rules

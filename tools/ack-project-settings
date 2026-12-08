@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ack-project-settings: the only way agents change `project.godot` (offline, no editor needed).
+"""ack-project-settings: safe helper for `project.godot` edits that are easy to get wrong by hand (offline).
 
 Usage:
   ack-project-settings show [<section>]                print sections/keys (read-only)
@@ -13,14 +13,14 @@ Usage:
   ack-project-settings main-scene <res://scene.tscn>
   ack-project-settings layer <2d_physics|2d_render|3d_physics|3d_render|2d_navigation|3d_navigation|avoidance> <1-32> <name>
   ack-project-settings check-change <path> <old-rev> <new-rev|--cached|--worktree>
-                                                       used by ack-git / ack-integrate: exit 0 when the change of
-                                                       project.godot or export_presets.cfg stays inside the allowlist
+                                                       used by ack-git / ack-integrate: exit 0 unless project.godot is
+                                                       locked or export_presets.cfg holds a secret-looking value
 Events: key:<K> (physical key, layout independent: key:W, key:Space, key:Up, key:F1, key:Shift),
         keylabel:<K> (key by printed label), mouse:<left|right|middle|wheel_up|wheel_down|N>,
         joy:<button index 0-20 | a|b|x|y|lb|rb|back|start|ls|rs|dpad_up|dpad_down|dpad_left|dpad_right>,
         joyaxis:<lx|ly|rx|ry|lt|rt|N><+|->   (e.g. joyaxis:lx-  = left stick left).
-Allowlist (anything else in project.godot stays a user step in the editor): [input], [autoload], [layer_names],
-application/run/main_scene, rendering/textures/vram_compression/import_etc2_astc (set by ack-export for macOS/Android). `git config ack.projectSettings readonly` (user) turns all project.godot edits off.
+Agents may also edit other project.godot settings directly (keep Godot's format: sorted [sections], key=value, no spaces
+around '='); input events are best added here. `git config ack.projectSettings readonly` (user) locks project.godot.
 Writes in Godot's own text format; open the project once in the editor (or run the gate) to confirm it loads."""
 import os
 import re
@@ -30,10 +30,6 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import ack_godot as g  # noqa: E402
 
-ALLOWED_SECTIONS = ("input", "autoload", "layer_names")
-ALLOWED_KEYS = (("application", "run/main_scene"),
-                # set by `ack-export add macos|android`: their exports refuse to run without ETC2/ASTC textures
-                ("rendering", "textures/vram_compression/import_etc2_astc"))
 ACTION_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
 NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 SECRET_RE = re.compile(r'(?i)^[^=]*(password|keystore/release_user|script_encryption_key|api_key|private_key)[^=]*="[^"]+"')
@@ -316,20 +312,12 @@ def cmd_check_change(args):
                 bad.append("secret-looking value: " + line.split("=", 1)[0] +
                            " (keep secrets in .godot/export_credentials.cfg, set them in the editor)")
     elif base == "project.godot":
-        if old is None or new is None:
-            bad.append("project.godot added or deleted")
-        else:
-            a, b = g.Cfg(old).entries(), g.Cfg(new).entries()
-            for key in sorted(set(a) | set(b)):
-                if a.get(key) == b.get(key):
-                    continue
-                if key[0] in ALLOWED_SECTIONS or key in ALLOWED_KEYS:
-                    continue
-                bad.append("%s %s" % ("[%s]" % key[0] if key[0] else "(top)", key[1]))
+        if new is None:
+            bad.append("project.godot deleted")
     else:
         bad.append("not a settings file")
     if bad:
-        print("%s: change outside what agents may edit (input, autoload, layer_names, run/main_scene, import_etc2_astc):" % path)
+        print("%s: change refused:" % path)
         for b in bad:
             print("  " + b)
         sys.exit(1)

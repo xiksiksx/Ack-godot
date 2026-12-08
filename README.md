@@ -2,7 +2,7 @@
 
 Reusable agentic-coding setup for **Godot 4 / GDScript** projects, used with **Claude Code**: subagents, skills, path-scoped rules, PreToolUse guard hooks, a guarded git workflow with per-branch plans, and offline/headless Godot tools. A port of ACK for Unity (1.15) to Godot and Claude Code. It lives outside any project; each project links its components (or copies them). Every component carries the `ack-` prefix.
 
-> **Status: 0.3.0.** The kit's own test suite passes (`tests/run-all.sh`) and the Godot gate was tried on Godot 4.4.1 (headless, Linux) on a small 2D project. See "Not verified yet" below.
+> **Status: 0.4.0.** The kit's own test suite passes (`tests/run-all.sh`) and the Godot gate was tried on Godot 4.4.1 (headless, Linux) on a small 2D project. See "Not verified yet" below.
 
 ## Layout
 
@@ -35,8 +35,8 @@ Requirements: git, bash, python3 (3.8+), Claude Code, and a Godot 4 binary for t
 ## Godot specifics
 
 - **Gate:** `.claude/ack/tools/ack-godot-check` runs `godot --headless --path <project> --import`, then loads the changed `.gd`/`.tscn`/`.tres` through `tools/godot/ack_load_check.gd` (scripts compile, scenes load and instantiate without entering the tree). It collects the engine's `ERROR:` / `SCRIPT ERROR:` / `Parse Error` lines and prints one `PASS` / `FAIL` / `SKIP` line. `ack-godot-check begin` records a baseline so pre-existing errors do not fail later checks. `--tests` also runs GUT or gdUnit4 when installed (`git config ack.godotTest '<godot args>'` for another runner). Full log: `.ack/godot-check.log`.
-- **Protected (guard + commit check):** `.godot/`, `*.import`, `*.uid`, `project.godot`, `export_presets.cfg`. Added sidecars, pure renames, and deleting a sidecar whose asset is gone are allowed (like Unity `.meta`).
-- **Project settings (`ack-project-settings`, skill `/ack-input-map`):** agents add input actions (`input add jump key:Space joy:a`, keyboard/mouse/gamepad), autoloads, layer names and the main scene. Direct edits of `project.godot` stay denied; commits accept only changes inside `[input]`, `[autoload]`, `[layer_names]` and `run/main_scene`. Other settings (rendering, window, plugins) are user steps in the editor. Turn it off per project (user): `git config ack.projectSettings readonly`.
+- **Protected (guard + commit check):** `.godot/`, `*.import`, `*.uid`, `export_presets.cfg`. Added sidecars, pure renames, and deleting a sidecar whose asset is gone are allowed (like Unity `.meta`).
+- **Project settings:** agents edit `project.godot` (input map, `run/main_scene`, autoloads, layers, project settings) in Godot's format and run the gate after each change; adding an autoload needs the user's OK. `ack-project-settings` (skill `/ack-input-map`) writes input actions safely (`input add jump key:Space joy:a`, keyboard/mouse/gamepad). Lock it per project (user): `git config ack.projectSettings readonly`.
 - **Exports (`ack-export`, skill `/ack-export`):** `ack-export add windows|linux|macos|web|android` writes a preset, `ack-export run <preset>|all` runs `godot --headless --export-release` into `build/` (must be git-ignored) and prints `PASS`/`FAIL` per preset. Export templates (Editor > Manage Export Templates), signing and Android keystores stay user steps.
 - **Scenes:** `.tscn`/`.tres` are text and editable, but only through `ack-scene-author` following `rules/ack-godot-scenes.md`, and every edit ends with `ack-scene-check` (undeclared `ExtResource`/`SubResource` ids, missing parents, broken `res://` paths, uid drift, broken `[connection]`s) and `ack-godot-check`. This replaces the Unity CLI asset tier of ACK for Unity.
 - **Offline helpers:** `ack-scene-tree` (node tree, `--has Type`), `ack-godot-refs` (who references a path or `uid://`, incl. `project.godot` autoloads and relative `preload`s), `ack-editor-refs` (editor-only API in runtime scripts).
@@ -55,7 +55,7 @@ Requirements: git, bash, python3 (3.8+), Claude Code, and a Godot 4 binary for t
 | Unity CLI gate (`recompile`, `console_status`) | `ack-godot-check` (headless import + load) |
 | `ack-asset-author(-pro)` via Unity CLI | `ack-scene-author` via text edits + `ack-scene-check` |
 | `ack-cli-prefab-components`, `ack-cli-asset-refs`, `ack-cli-asset-check` | `ack-scene-tree`, `ack-godot-refs`, `ack-scene-check` |
-| `Library/`, `ProjectSettings/`, `*.meta` | `.godot/`, `project.godot`, `export_presets.cfg`, `*.import`, `*.uid` |
+| `Library/`, `ProjectSettings/`, `*.meta` | `.godot/`, `export_presets.cfg`, `*.import`, `*.uid` (`project.godot` is agent-editable) |
 | `Co-authored-by: Copilot` refused | `Co-authored-by: Claude/Copilot` refused (opt-in: `git config ack.allowCoAuthor true`) |
 
 Not ported in 0.1: `ack-migrate` (no older versions), the Unity CLI tools (`ack-cli-*`), the Copilot plugin manifest.
@@ -70,6 +70,8 @@ Not ported in 0.1: `ack-migrate` (no older versions), the Unity CLI tools (`ack-
 
 ## Changes and migration
 
+- **0.4.0** (2026-12-08): agents may edit `project.godot` directly (input map, `run/main_scene`, autoloads, layers, project settings), keeping Godot's format and running `ack-godot-check` after each change; adding an autoload still needs the user's OK. The hook no longer denies `project.godot`; `ack-git commit` / `ack-integrate` accept any `project.godot` change except deleting it. Still protected: `.godot/`, `*.import`, `*.uid`, `export_presets.cfg`. `git config ack.projectSettings readonly` locks `project.godot` again (hook and commit check). **Action:** run `<kit>/bin/ack-update` in each project, restart Claude Code.
+
 - **0.3.0** (2026-12-08): agents may change the input map, autoloads, layer names and main scene (`tools/ack-project-settings`, skill `/ack-input-map`) and export builds (`tools/ack-export`, skill `/ack-export`); `ack-git commit` / `ack-integrate` accept `project.godot` changes inside that allowlist and `export_presets.cfg` without secrets; the hook still denies direct edits and names the tools. **Action:** run `<kit>/bin/ack-update` in each project (links the new skills, adds the two tools to the settings allowlist), add `/build/` to `.gitignore`, restart Claude Code. `ack-export add macos|android` also sets `import_etc2_astc=true` (required by those exports); macOS presets get a placeholder bundle id `com.example.<game>` to replace. To keep the old behaviour: `git config ack.projectSettings readonly`.
 
 - **0.2.0** (2026-12-03): the load check runs on the first frame, so scripts using autoloads no longer fail with "Identifier not found"; a task given before the bootstrap is kept and resumed after it, and Fully automatic bootstrap asks once for write, commit and merge; the orchestrator turns needed project settings (main scene, input map, autoloads) into a user plan step with exact editor steps; `ack-plan` reports an empty decisions file as a note on `check` only; `ack-integrate` no longer claims "plan marked done" without a plan file; `ack-git add|commit` and `ack-plan new|body|ready|activate` need no permission prompt. **Action:** run `<kit>/bin/ack-update` in each project (refreshes the settings allowlist), then restart Claude Code.
@@ -80,4 +82,4 @@ Not ported in 0.1: `ack-migrate` (no older versions), the Unity CLI tools (`ack-
 
 ## Po polsku (skrót)
 
-Kit dla projektów Godot 4 (GDScript) i Claude Code. W katalogu projektu (repo git z gałęzią `develop`): `<kit>/bin/ack-install`, ustaw `GODOT=/ścieżka/do/godot`, uruchom `claude --agent ack-orchestrator` i wpisz `/ack-bootstrap`. Agenci nie używają zwykłego `git` (tylko `.claude/ack/tools/ack-git`), nie ruszają `main`, `.godot/` ani plików `*.import`/`*.uid`; `project.godot` zmieniają tylko narzędziem `ack-project-settings` (sterowanie, autoloady, warstwy, scena główna), a buildy (.exe, Linux, Web, ...) robią przez `ack-export` (szablony eksportu instaluje użytkownik); sceny `.tscn` edytuje `ack-scene-author` i każdą zmianę sprawdza `ack-scene-check` oraz `ack-godot-check`.
+Kit dla projektów Godot 4 (GDScript) i Claude Code. W katalogu projektu (repo git z gałęzią `develop`): `<kit>/bin/ack-install`, ustaw `GODOT=/ścieżka/do/godot`, uruchom `claude --agent ack-orchestrator` i wpisz `/ack-bootstrap`. Agenci nie używają zwykłego `git` (tylko `.claude/ack/tools/ack-git`), nie ruszają `main`, `.godot/` ani plików `*.import`/`*.uid`; `project.godot` edytują sami (sterowanie, scena główna, warstwy, ustawienia; autoload po zgodzie użytkownika), a buildy (.exe, Linux, Web, ...) robią przez `ack-export` (szablony eksportu instaluje użytkownik); sceny `.tscn` edytuje `ack-scene-author` i każdą zmianę sprawdza `ack-scene-check` oraz `ack-godot-check`.
