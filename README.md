@@ -2,7 +2,7 @@
 
 Reusable agentic-coding setup for **Godot 4 / GDScript** projects, used with **Claude Code**: subagents, skills, path-scoped rules, PreToolUse guard hooks, a guarded git workflow with per-branch plans, and offline/headless Godot tools. A port of ACK for Unity (1.15) to Godot and Claude Code. It lives outside any project; each project links its components (or copies them). Every component carries the `ack-` prefix.
 
-> **Status: 0.4.0.** The kit's own test suite passes (`tests/run-all.sh`) and the Godot gate was tried on Godot 4.4.1 (headless, Linux) on a small 2D project. See "Not verified yet" below.
+> **Status: 0.4.1.** The kit's own test suite passes (`tests/run-all.sh`) and the Godot gate was tried on Godot 4.4.1 (headless, Linux) on a small 2D project. See "Not verified yet" below.
 
 ## Layout
 
@@ -69,6 +69,8 @@ Not ported in 0.1: `ack-migrate` (no older versions), the Unity CLI tools (`ack-
 - The hooks inside a live Claude Code session (payload shape and deny output follow the documented PreToolUse protocol; tested by feeding payloads to the scripts).
 
 ## Changes and migration
+
+- **0.4.1** (2026-12-08): Windows fixes from the `fix/windows-gate` branch: kit tools that call other kit scripts run them through their shebang interpreter (WinError 193), the git guard also covers PowerShell commands, copied installs are guarded on Windows. The load check keeps the first-frame autoload fix from 0.2.0. **Action:** run `<kit>/bin/ack-update`, restart Claude Code.
 
 - **0.4.0** (2026-12-08): agents may edit `project.godot` directly (input map, `run/main_scene`, autoloads, layers, project settings), keeping Godot's format and running `ack-godot-check` after each change; adding an autoload still needs the user's OK. The hook no longer denies `project.godot`; `ack-git commit` / `ack-integrate` accept any `project.godot` change except deleting it. Still protected: `.godot/`, `*.import`, `*.uid`, `export_presets.cfg`. `git config ack.projectSettings readonly` locks `project.godot` again (hook and commit check). **Action:** run `<kit>/bin/ack-update` in each project, restart Claude Code.
 

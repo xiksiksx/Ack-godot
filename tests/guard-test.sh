@@ -105,7 +105,8 @@ psh deny  "$GG" 'git push --force'
 psh deny  "$GG" 'Remove-Item -Recurse .claude\ack'
 psh deny  "$GG" "Set-Content .claude\settings.json '{}'"
 psh deny  "$GG" 'del .claude\ack\hooks\ack_hook.py'
-psh deny  "$AG" "'x' | Out-File -FilePath project.godot"
+psh deny  "$AG" "'x' | Out-File -FilePath export_presets.cfg"
+psh allow "$AG" "'x' | Out-File -FilePath project.godot"
 psh deny  "$AG" 'Remove-Item .godot\imported -Recurse'
 psh deny  "$AG" 'ri player\player.gd.uid'
 psh allow "$AG" 'Get-Content project.godot'
