@@ -17,8 +17,14 @@ PATH_KEYS = {"file_path", "notebook_path", "path"}
 # Shell commands that look like they write files.
 WRITE_HINT_RE = re.compile(r"(>|\bsed\s+-i|\btee\b|\brm\b|\bmv\b|\bcp\b|\bchmod\b|\bperl\s+-i|\bpython3?\b|\bnode\b|"
                            r"\bed\b|\binstall\b|\bln\b|\btouch\b|\brsync\b|\bdd\b|\btruncate\b)")
-# fd duplication (2>&1) and discards (>/dev/null) are not writes to files
-HARMLESS_REDIRECT_RE = re.compile(r"\d*>&\d+|\d*>>?\s*/dev/null")
+# PowerShell (Claude Code's PowerShell tool on Windows): cmdlets and their default aliases that write or delete.
+# Whole words only: not inside a path or file name (README.md, x/copy).
+PS_WRITE_RE = re.compile(r"(?<![\w.\\/-])(?:(?:Set|Add|Clear)-Content|Out-File|(?:Remove|Move|Copy|New|Rename)-Item(?:Property)?|"
+                         r"Set-ItemProperty|Expand-Archive|Compress-Archive|Invoke-WebRequest|Start-Process|"
+                         r"ri|del|erase|rd|rmdir|sc|ac|clc|ni|mi|move|cpi|copy|ren|rni|md|mkdir|iwr|"
+                         r"pwsh|powershell|cmd)(?![\w.-])|\[(?:System\.)?IO\.(?:File|Directory)\]::", re.I)
+# fd duplication (2>&1) and discards (>/dev/null, > $null, > NUL) are not writes to files
+HARMLESS_REDIRECT_RE = re.compile(r"\d*>&\d+|\d*>>?\s*(?:/dev/null|\$null\b|NUL\b)", re.I)
 
 
 def load():
@@ -67,7 +73,8 @@ def write_targets(name, args):
 
 
 def is_write_command(command):
-    return bool(WRITE_HINT_RE.search(HARMLESS_REDIRECT_RE.sub(" ", command)))
+    cmd = HARMLESS_REDIRECT_RE.sub(" ", command)
+    return bool(WRITE_HINT_RE.search(cmd) or PS_WRITE_RE.search(cmd))
 
 
 def deny(reason):

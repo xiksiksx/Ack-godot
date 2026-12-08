@@ -8,6 +8,7 @@ Also enforces the bootstrap gate for file edits. Best-effort guard against mista
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 
@@ -31,16 +32,44 @@ def git(*a):
     return subprocess.run(["git", *a], capture_output=True, text=True, timeout=5)
 
 
+def native_path(p):
+    """On Windows, turn a Git Bash path (/c/Users/..., /tmp/...) into a Windows one; elsewhere unchanged."""
+    if os.name != "nt" or not p.startswith("/") or p.startswith("//"):
+        return p
+    m = re.match(r"^/([a-zA-Z])(?=/|$)", p)
+    if m:
+        return m.group(1).upper() + ":" + (p[2:] or "/")
+    cyg = shutil.which("cygpath")
+    if cyg:
+        try:
+            r = subprocess.run([cyg, "-m", p], capture_output=True, text=True, timeout=5)
+            if r.returncode == 0 and r.stdout.strip():
+                return r.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return p
+
+
 def kit_dir():
-    """Directory of the linked kit (parent of the real tools/ behind .claude/ack/tools/ack-git), or None."""
+    """Directory of the kit: the target of the .claude/ack/tools/ack-git link, else (copied install, or Windows
+    where links become copies) the kit= path recorded in .ack/kit.lock. None when ACK is not installed."""
     try:
         top = git("rev-parse", "--show-toplevel").stdout.strip()
     except Exception:
         top = ""
     link = os.path.join(top or ".", ".claude", "ack", "tools", "ack-git")
     real = os.path.realpath(link)
-    if os.path.isfile(real) and real != os.path.abspath(link):
+    if os.path.isfile(real) and os.path.normcase(real) != os.path.normcase(os.path.abspath(link)):
         return os.path.dirname(os.path.dirname(real))
+    try:
+        with open(os.path.join(top or ".", ".ack", "kit.lock"), encoding="utf-8") as f:
+            for ln in f:
+                if ln.startswith("kit="):
+                    kit = os.path.realpath(os.path.expanduser(native_path(ln[4:].strip())))
+                    if os.path.isdir(os.path.join(kit, "hooks")):
+                        return kit
+    except OSError:
+        pass
     return None
 
 
@@ -52,29 +81,37 @@ def maintainer_mode():
     try:
         top = git("rev-parse", "--show-toplevel").stdout.strip()
         flag = git("config", "--bool", "ack.maintainer").stdout.strip()
-        return flag == "true" and bool(top) and os.path.realpath(top) == kit
+        return flag == "true" and bool(top) and os.path.normcase(os.path.realpath(top)) == os.path.normcase(kit)
     except Exception:
         return False
 
 
 def _real(t):
+    """Normalised real path for comparisons (case-folded and backslashed on Windows)."""
     if not t or len(t) > 1024 or "\n" in t:
         return None
-    return os.path.realpath(os.path.expanduser(t))
+    try:
+        return os.path.normcase(os.path.realpath(os.path.expanduser(native_path(t))))
+    except (OSError, ValueError):
+        return None
 
 
 def in_kit(candidates, kit):
+    kit = os.path.normcase(kit)
     return any((r := _real(t)) and (r == kit or r.startswith(kit + os.sep)) for t in candidates)
 
 
 def kit_guarded(candidates, kit):
+    kit = os.path.normcase(kit)
+    guarded = tuple(os.path.normcase(p) for p in KIT_GUARDED)
     for t in candidates:
         real = _real(t)
         if not real:
             continue
         if real == kit:
             return True  # the kit root itself (e.g. `rm -rf .`) contains the guardrails
-        if real.startswith(kit + os.sep) and (real[len(kit) + 1:] + "/").startswith(KIT_GUARDED):
+        rel = real[len(kit) + 1:].replace(os.sep, "/") + "/"
+        if real.startswith(kit + os.sep) and rel.startswith(tuple(p.replace(os.sep, "/") for p in guarded)):
             return True
     return False
 
@@ -155,11 +192,13 @@ def main():
             return
         maint = maintainer_mode()
         protected = MAINTAINER_PROTECTED if maint else PROTECTED
-        if any(p in command for p in protected):
+        # PowerShell / cmd paths use backslashes: compare and tokenize with forward slashes (shlex eats backslashes)
+        slashed = command.replace("\\", "/")
+        if any(p in slashed for p in protected):
             ack_hook.deny(GUARD_REASON)
         kit = kit_dir()
         if kit:
-            tokens = shell_tokens(command)
+            tokens = shell_tokens(slashed)
             if kit_guarded(tokens, kit) if maint else in_kit(tokens, kit):
                 ack_hook.deny(GUARD_REASON)
         return

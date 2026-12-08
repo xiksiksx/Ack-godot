@@ -22,6 +22,8 @@ INTEGRATIONS = ("ask", "squash", "merge")
 DEFAULT_BASE = "develop"
 TOOLS = os.path.dirname(os.path.realpath(__file__))
 KIT = os.path.dirname(TOOLS)
+sys.path.insert(0, TOOLS)
+from ack_godot import tool_cmd  # noqa: E402
 
 
 def die(msg):
@@ -238,12 +240,12 @@ def cmd_new(args):
         if current_branch() != name:
             if git("status", "--porcelain", "--untracked-files=no").stdout.strip():
                 die("branch '%s' already exists; commit or stash your changes before ack-plan adopts it" % name)
-            r = subprocess.run([gitwrap, "switch", name])
+            r = subprocess.run(tool_cmd(gitwrap, "switch", name))
             if r.returncode != 0:
                 sys.exit(r.returncode)
         print("branch %s already exists; adopting it" % name)
     else:
-        r = subprocess.run([gitwrap, "branch", name, "--base", base])
+        r = subprocess.run(tool_cmd(gitwrap, "branch", name, "--base", base))
         if r.returncode != 0:
             sys.exit(r.returncode)
     os.makedirs(os.path.join(root, PLANS), exist_ok=True)
@@ -339,7 +341,7 @@ def cmd_activate(args):
         if not branch:
             die("no branch for plan '%s'. Create it with: ack-plan new <type>/%s" % (slug, slug))
         if branch != current_branch():
-            r = subprocess.run([os.path.join(TOOLS, "ack-git"), "switch", branch])
+            r = subprocess.run(tool_cmd(os.path.join(TOOLS, "ack-git"), "switch", branch))
             if r.returncode != 0:
                 sys.exit(r.returncode)
     slug, h = require_current_plan()
@@ -362,7 +364,7 @@ ARCHIVE_RE = re.compile(r"^(\d{8})\.(\d+)\.(.+\.plan\.md)$")
 
 
 def is_main_branch(branch):
-    return subprocess.run([os.path.join(TOOLS, "ack-main-branch"), "--is", branch], capture_output=True).returncode == 0
+    return subprocess.run(tool_cmd(os.path.join(TOOLS, "ack-main-branch"), "--is", branch), capture_output=True).returncode == 0
 
 
 def require_base_branch():
