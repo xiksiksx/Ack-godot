@@ -12,7 +12,7 @@ HOOKS = [
     {"type": "command", "command": 'python3 "$CLAUDE_PROJECT_DIR/.claude/ack/hooks/ack-git-guard.py"', "timeout": 10},
     {"type": "command", "command": 'python3 "$CLAUDE_PROJECT_DIR/.claude/ack/hooks/ack-asset-guard.py"', "timeout": 10},
 ]
-# Kit tools that may run without a permission prompt: read-only ones, plus task-branch writes the guard already limits.
+# Kit tools that may run without a permission prompt: read-only ones, plus writes the guards already limit.
 ALLOW = [
     "Bash(.claude/ack/tools/ack-doctor)",
     "Bash(.claude/ack/tools/ack-git status:*)", "Bash(.claude/ack/tools/ack-git diff:*)",
@@ -26,6 +26,8 @@ ALLOW = [
     "Bash(.claude/ack/tools/ack-git add:*)", "Bash(.claude/ack/tools/ack-git commit:*)",
     "Bash(.claude/ack/tools/ack-plan new:*)", "Bash(.claude/ack/tools/ack-plan body:*)",
     "Bash(.claude/ack/tools/ack-plan ready)", "Bash(.claude/ack/tools/ack-plan activate:*)",
+    # project.godot / export_presets.cfg writes limited to an allowlist; ack-git re-checks every commit.
+    "Bash(.claude/ack/tools/ack-project-settings:*)", "Bash(.claude/ack/tools/ack-export:*)",
 ]
 
 

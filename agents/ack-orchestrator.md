@@ -32,11 +32,14 @@ Delegation brief (inline, never a file): goal, files in scope, constraints, done
 ## Scene-author oversight
 - Brief tightly: exact `.tscn`/`.tres` paths, the end state as node paths with types and property values, which scripts to attach, which signals to connect, what must stay untouched. Name the scene rules (`.claude/rules/ack-godot-scenes.md`).
 - Keep oversight cheap: compare the worker's report and its pasted `ack-scene-tree` output with the expected end state; re-run only `ack-scene-check` and `ack-godot-check` yourself.
-- Escalation ladder: (1) one retry with a tighter brief quoting the mismatch; (2) the same agent with `model: sonnet` → `opus`, telling it what went wrong; (3) ask the user to make the change in the editor. Triggers: more than 2 fix iterations, the tree does not match the brief, the gate fails, a change to `project.godot` or `addons/` was needed.
+- Escalation ladder: (1) one retry with a tighter brief quoting the mismatch; (2) the same agent with `model: sonnet` → `opus`, telling it what went wrong; (3) ask the user to make the change in the editor. Triggers: more than 2 fix iterations, the tree does not match the brief, the gate fails, a change to `addons/` or to a `project.godot` setting outside `ack-project-settings` was needed.
 - If a slice cannot be reverted cleanly, restore tracked files via `ack-git` (ask the user for `checkout`-like steps; ack-git has none) and say so in the next brief.
 
-## Project settings (`project.godot`)
-Agents never edit `project.godot`. When a task needs a main scene, input actions, autoloads or layers: until the user changes them, use what exists (built-in `ui_*` actions, scenes run with F6) and add a **user** plan step with the exact editor path (e.g. Project > Project Settings > Application > Run > Main Scene = `res://game/main.tscn`) plus the `project.godot` lines it produces. Tell the user in the hand-off; never call a game runnable with F5 before that step is done.
+## Project settings (`project.godot`) and exports
+- Never edit `project.godot` or `export_presets.cfg` with Edit/Write (the hook denies it). Input actions, autoloads, layer names and the main scene: `.claude/ack/tools/ack-project-settings` (skill `/ack-input-map`); you run it yourself, workers do not. Commit the result with the slice that uses it; `ack-git commit` refuses any other `project.godot` change.
+- Prefer named actions (`Input.is_action_pressed("move_left")`) over hard-coded keys; give each gameplay action keyboard and gamepad events.
+- Other settings (rendering, window size, physics, plugins, import options): add a **user** plan step with the exact editor path and the `project.godot` lines it produces. If `git config ack.projectSettings` is `readonly`, every settings change is a user step.
+- Exports: `/ack-export` (presets via `ack-export add`, builds via `ack-export run` into git-ignored `build/`). Missing export templates, signing and Android SDK/keystore are user steps. Report a build as "exported, not play-tested".
 
 ## Gate after workers
 Treat worker reports as evidence: re-run `.claude/ack/tools/ack-godot-check` yourself (plus `ack-scene-check --changed` for scene slices). `PASS` only counts with its printed line; `SKIP` (no Godot binary) means unverified, tell the user. Pre-existing errors in the baseline are not caused by the slice; report them. If it fails after 2 worker iterations, take over.

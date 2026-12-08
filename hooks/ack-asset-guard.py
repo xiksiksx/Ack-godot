@@ -2,7 +2,8 @@
 """Claude Code PreToolUse hook: agents must not modify Godot-managed files.
 
 Denies edits (file tools or write-like shell commands) that target `.godot/` (editor cache), `*.import` and `*.uid`
-sidecars, `project.godot` and `export_presets.cfg`. Those are written by the Godot editor or changed by the user.
+sidecars, `project.godot` and `export_presets.cfg`. The editor writes those; agents change the input map, autoloads,
+layer names, main scene and export presets only through `.claude/ack/tools/ack-project-settings` and `ack-export`.
 Scenes and resources (`.tscn`, `.tres`) are text and stay editable, under the rules in `.claude/rules/ack-godot-scenes.md`.
 Best-effort guard against mistakes, not a sandbox.
 """
@@ -20,8 +21,9 @@ SHELL_PROTECTED_RE = re.compile(r"(?:(?<![\w-])\.godot(?:[\\/]|(?![\w.-])))|(?:\
 SAFE_PREFIXES = (".claude/ack/tools/ack-git", "./.claude/ack/tools/ack-git", ".claude/ack/tools/ack-godot-check",
                  "./.claude/ack/tools/ack-godot-check")
 
-REASON = ("Godot-managed files (.godot/, *.import, *.uid, project.godot, export_presets.cfg) may not be modified by agents. "
-          "The Godot editor writes them; ask the user to change project settings, import options or autoloads.")
+REASON = ("Godot-managed files (.godot/, *.import, *.uid, project.godot, export_presets.cfg) may not be edited directly. "
+          "Input map, autoloads, layer names, main scene: .claude/ack/tools/ack-project-settings. Export presets: "
+          ".claude/ack/tools/ack-export. Anything else (import options, other settings): ask the user.")
 
 
 def main():

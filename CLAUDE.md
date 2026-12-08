@@ -16,5 +16,5 @@ This repo **is** the kit, not a project using it. To run the orchestrator here, 
 
 ## Verification gate
 ```bash
-tests/run-all.sh    # agents, guard, plan, arch, review-diff, worktree, install, godot-tools, godot-check + bash -n + py_compile
+tests/run-all.sh    # agents, guard, plan, arch, review-diff, worktree, install, godot-tools, godot-check, project-settings + bash -n + py_compile
 ```

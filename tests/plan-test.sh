@@ -144,8 +144,24 @@ no "edited .uid is refused"            bash -c "git add -A && '$G' commit -m t"
 git checkout -q -- . && git reset -q --hard
 no "delete .uid, script stays"         bash -c "git rm -q new/a.gd.uid && '$G' commit -m t"
 git reset -q --hard
-printf 'config_version=5\n[autoload]\n' > project.godot
-no "project.godot change is refused"   bash -c "git add -A && '$G' commit -m t"
+printf 'config_version=5\n[rendering]\nx=1\n' > project.godot
+no "project.godot: other section refused" bash -c "git add -A && '$G' commit -m t"
+git reset -q --hard
+printf 'config_version=5\n\n[autoload]\n\nG="*res://g.gd"\n\n[input]\n\njump={\n"deadzone": 0.2,\n"events": []\n}\n' > project.godot
+ok "project.godot: input/autoload pass"  bash -c "git add -A && '$G' commit -m t"
+printf 'config_version=5\n\n[autoload]\n\nG="*res://g.gd"\n' > project.godot
+ok "project.godot: input removal passes (-a)" bash -c "'$G' commit -a -m t"
+printf 'config_version=6\n\n[autoload]\n\nG="*res://g.gd"\n' > project.godot
+no "project.godot: config_version refused" bash -c "'$G' commit -a -m t"
+git reset -q --hard
+git config ack.projectSettings readonly
+printf 'config_version=5\n\n[autoload]\n\nH="*res://h.gd"\n' > project.godot
+no "project.godot: readonly mode refuses" bash -c "git add -A && '$G' commit -m t"
+git reset -q --hard; git config --unset ack.projectSettings
+printf '[preset.0]\n\nname="Web"\nplatform="Web"\n' > export_presets.cfg
+ok "export_presets.cfg: new preset passes" bash -c "git add -A && '$G' commit -m t"
+printf '[preset.0]\n\nname="Web"\nplatform="Web"\n\n[preset.0.options]\n\nkeystore/release_password="hunter2"\n' > export_presets.cfg
+no "export_presets.cfg: secret refused"   bash -c "git add -A && '$G' commit -m t"
 git reset -q --hard
 mkdir -p .godot && echo x > .godot/cache
 no ".godot/ change is refused"         bash -c "git add -f .godot/cache && '$G' commit -m t"
@@ -165,6 +181,8 @@ no "integrate: edited .import refused" "$I" --user-requested -m "Result: import 
 no "integrate: edited .import refused even with flag" "$I" --user-requested --allow-sidecar-deletes -m "Result: import edited"
 mk fix/im-proj && printf 'config_version=5\nx=1\n' > project.godot && git commit -qam proj
 no "integrate: project.godot refused" "$I" --user-requested -m "Result: project settings changed"
+mk fix/im-input && printf 'config_version=5\n\n[input]\n\njump={\n"deadzone": 0.2,\n"events": []\n}\n' > project.godot && git commit -qam input
+ok "integrate: input map change passes" "$I" --user-requested -m "Result: jump action added to the input map"
 git checkout -q develop
 cd "$s"
 

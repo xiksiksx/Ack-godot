@@ -152,3 +152,170 @@ def _uid_in(path):
     with open(path, encoding="utf-8", errors="replace") as f:
         m = UID_RE.search(f.read())
     return m.group(0) if m else None
+
+
+# --- ConfigFile text (project.godot, export_presets.cfg): round-trip editing -------------------------------------
+CFG_HEADER_RE = re.compile(r"^\[([^\[\]\s]+)\]\s*$")
+
+
+class Cfg:
+    """Godot ConfigFile text kept line-exact: unchanged entries are written back byte for byte.
+    preamble: raw lines before the first section; sections: list of [name, items], item = [key or None, raw text]
+    (key None = blank line or comment). A multi-line value stays one item."""
+
+    def __init__(self, text=""):
+        self.preamble, self.sections = [], []
+        cur, pending = self.preamble, None
+        for line in text.splitlines():
+            if pending is not None:
+                pending[1] += "\n" + line
+                pending[2] += _depth(line)
+                if pending[2] <= 0:
+                    cur.append(pending[:2])
+                    pending = None
+                continue
+            m = CFG_HEADER_RE.match(line)
+            if m:
+                sec = [m.group(1), []]
+                self.sections.append(sec)
+                cur = sec[1]
+                continue
+            if cur is self.preamble or "=" not in line or line.lstrip().startswith(";"):
+                cur.append([None, line])
+                continue
+            key = line.split("=", 1)[0].strip()
+            d = _depth(line.split("=", 1)[1])
+            if d > 0:
+                pending = [key, line, d]
+            else:
+                cur.append([key, line])
+        if pending is not None:
+            cur.append(pending[:2])
+
+    @classmethod
+    def load(cls, path):
+        with open(path, encoding="utf-8") as f:
+            return cls(f.read())
+
+    def text(self):
+        out = list(self.preamble and [l for _, l in self.preamble])
+        for name, items in self.sections:
+            out.append("[%s]" % name)
+            out.extend(raw for _, raw in items)
+        return "\n".join(out).rstrip("\n") + "\n"
+
+    def save(self, path):
+        tmp = path + ".ack-tmp"
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write(self.text())
+        os.replace(tmp, path)
+
+    def section(self, name, create=False):
+        for sec in self.sections:
+            if sec[0] == name:
+                return sec[1]
+        if not create:
+            return None
+        items = [[None, ""]]
+        # Godot writes sections sorted by name; keep that order for new ones (preset.N sections stay appended).
+        pos = len(self.sections)
+        if not name.startswith("preset."):
+            for i, sec in enumerate(self.sections):
+                if not sec[0].startswith("preset.") and sec[0] > name:
+                    pos = i
+                    break
+        if pos > 0 or self.preamble:
+            prev = self.sections[pos - 1][1] if pos > 0 else self.preamble
+            if not prev or prev[-1][1].strip():
+                prev.append([None, ""])
+        if pos < len(self.sections):
+            items.append([None, ""])
+        self.sections.insert(pos, [name, items])
+        return items
+
+    def get(self, section, key):
+        """Raw value text (right of '=') or None."""
+        for k, raw in self.section(section) or []:
+            if k == key:
+                return raw.split("=", 1)[1]
+        return None
+
+    def keys(self, section):
+        return [k for k, _ in self.section(section) or [] if k is not None]
+
+    def set(self, section, key, value):
+        """Set key to raw value text; new keys go after the section's last entry."""
+        items = self.section(section, create=True)
+        line = "%s=%s" % (key, value)
+        for it in items:
+            if it[0] == key:
+                it[1] = line
+                return
+        last = max([i for i, it in enumerate(items) if it[0] is not None] or [0])
+        items.insert(last + 1, [key, line])
+
+    def remove(self, section, key):
+        items = self.section(section)
+        if items is None:
+            return False
+        n = len(items)
+        items[:] = [it for it in items if it[0] != key]
+        if not any(it[0] for it in items):
+            self.sections = [s for s in self.sections if s[0] != section]
+        return len(items) != n
+
+    def entries(self):
+        """{(section, key): normalized value} for comparisons."""
+        out = {}
+        for name, items in self.sections:
+            for k, raw in items:
+                if k is not None:
+                    out[(name, k)] = re.sub(r"\s+", " ", raw.split("=", 1)[1]).strip()
+        for k, raw in self.preamble:
+            if raw.strip() and not raw.lstrip().startswith(";") and "=" in raw:
+                out[("", raw.split("=", 1)[0].strip())] = raw.split("=", 1)[1].strip()
+        return out
+
+
+def split_top(s, sep=","):
+    """Split s at sep characters that are outside strings and brackets."""
+    parts, depth, cur, i, n = [], 0, [], 0, len(s)
+    while i < n:
+        c = s[i]
+        if c == '"':
+            j = i + 1
+            while j < n and s[j] != '"':
+                j += 2 if s[j] == "\\" else 1
+            cur.append(s[i:j + 1])
+            i = j + 1
+            continue
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        if c == sep and depth == 0:
+            parts.append("".join(cur))
+            cur = []
+        else:
+            cur.append(c)
+        i += 1
+    if "".join(cur).strip():
+        parts.append("".join(cur))
+    return parts
+
+
+def quote(s):
+    return '"%s"' % s.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def godot_bin():
+    """Godot binary: $GODOT, git config ack.godot, then godot4 / godot on PATH."""
+    import shutil
+    r = subprocess.run(["git", "config", "--get", "ack.godot"], capture_output=True, text=True)
+    for c in (os.environ.get("GODOT", ""), r.stdout.strip()):
+        if c and (os.path.isfile(c) or shutil.which(c)):
+            return shutil.which(c) or c
+    for c in ("godot4", "godot", "godot-4", "Godot"):
+        if shutil.which(c):
+            return shutil.which(c)
+    return None

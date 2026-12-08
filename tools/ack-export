@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""ack-export: export presets and headless exports (Windows .exe, Linux, macOS, Web, Android).
+
+Usage:
+  ack-export list                                      presets in export_presets.cfg (read-only)
+  ack-export templates                                 export templates installed for this Godot version? (read-only)
+  ack-export add <windows|linux|macos|web|android> [--name <preset>] [--path <file>]
+                                                       add a preset (default path build/<platform>/<game>.<ext>)
+  ack-export run <preset|all> [--debug] [--timeout <s>]
+                                                       `godot --headless --path <project> --export-release <preset> <path>`
+Output goes under build/ (must be git-ignored: add `/build/` to .gitignore; `run` adds build/.gdignore so Godot does not
+import the exported files). `add macos|android` also sets import_etc2_astc=true in project.godot (required).
+Log: .ack/export-<preset>.log.
+Prints one final line per preset: PASS (file + size) / FAIL (first errors) / SKIP (no Godot). Exit 0 / 1 / 2.
+Needs export templates matching the Godot version: a user step (Editor > Manage Export Templates > Download and
+Install). Signing (Windows/macOS), the Android SDK and keystores are user steps too; agents never download them.
+Report an exported build as "exported, not play-tested"."""
+import os
+import re
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import ack_godot as g  # noqa: E402
+
+PLATFORMS = {  # alias: (platform name in export_presets.cfg, default extension, template file name hint)
+    "windows": ("Windows Desktop", ".exe", "windows_release_x86_64.exe"),
+    "linux": ("Linux", ".x86_64", "linux_release.x86_64"),
+    "macos": ("macOS", ".zip", "macos.zip"),
+    "web": ("Web", ".html", "web_nothreads_release.zip"),
+    "android": ("Android", ".apk", "android_release.apk"),
+}
+ERR_RE = re.compile(r"^\s*(?:ERROR:|USER ERROR:|SCRIPT ERROR:|Parse Error:)|No export template found|"
+                    r"[Ee]xport (?:failed|template)|Project export for preset .* failed|configuration errors")
+
+
+def die(msg, code=1):
+    print("ack-export: " + msg, file=sys.stderr)
+    sys.exit(code)
+
+
+def paths():
+    root = g.project_root() or die("no project.godot found (git config ack.godotProject <dir> sets it)")
+    return root, os.path.join(root, "export_presets.cfg")
+
+
+def presets(cfg):
+    """[(index, name, platform, export_path)] in file order."""
+    out, i = [], 0
+    while cfg.section("preset.%d" % i) is not None:
+        sec = "preset.%d" % i
+        out.append((i, g.unquote(cfg.get(sec, "name") or '""'), g.unquote(cfg.get(sec, "platform") or '""'),
+                    g.unquote(cfg.get(sec, "export_path") or '""')))
+        i += 1
+    return out
+
+
+def game_name(root):
+    cfg = g.Cfg.load(os.path.join(root, "project.godot"))
+    name = g.unquote(cfg.get("application", "config/name") or '"game"')
+    return re.sub(r"[^A-Za-z0-9_-]+", "_", name).strip("_") or "game"
+
+
+def godot_version(godot):
+    """'4.4.1.stable' (the export template folder name) from `godot --version`."""
+    try:
+        out = subprocess.run([godot, "--version"], capture_output=True, text=True, timeout=60).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    parts = out.splitlines()[-1].split(".") if out else []
+    ver = []
+    for p in parts:
+        ver.append(p)
+        if not p.isdigit():
+            break
+    if len(parts) > len(ver) and parts[len(ver)] == "mono":
+        ver.append("mono")
+    return ".".join(ver) if ver and not ver[-1].isdigit() else None
+
+
+def template_dirs(godot, version):
+    home = os.path.expanduser("~")
+    exe_dir = os.path.dirname(os.path.realpath(godot))
+    dirs = []
+    if os.path.exists(os.path.join(exe_dir, "._sc_")) or os.path.exists(os.path.join(exe_dir, "_sc_")):
+        dirs.append(os.path.join(exe_dir, "editor_data", "export_templates"))
+    if sys.platform == "win32":
+        dirs.append(os.path.join(os.environ.get("APPDATA", home), "Godot", "export_templates"))
+    elif sys.platform == "darwin":
+        dirs.append(os.path.join(home, "Library", "Application Support", "Godot", "export_templates"))
+    else:
+        dirs.append(os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share"),
+                                 "godot", "export_templates"))
+    return [os.path.join(d, version) for d in dirs]
+
+
+def cmd_list(_):
+    root, path = paths()
+    if not os.path.isfile(path):
+        print("(no export_presets.cfg; add one: ack-export add windows)")
+        return 0
+    for i, name, plat, out in presets(g.Cfg.load(path)):
+        print("%d  %-24s %-16s %s" % (i, name, plat, out or "(no export path)"))
+    return 0
+
+
+def cmd_templates(_):
+    godot = g.godot_bin()
+    if not godot:
+        print("SKIP ack-export: no Godot binary (set GODOT=/path/to/godot or git config ack.godot /path/to/godot)")
+        return 2
+    ver = godot_version(godot) or die("cannot read the version from '%s --version'" % godot)
+    found = [d for d in template_dirs(godot, ver) if os.path.isdir(d)]
+    if found:
+        files = sorted(os.listdir(found[0]))
+        print("ok  export templates %s: %s (%d files)" % (ver, found[0], len(files)))
+        return 0
+    print("missing  export templates for %s. User step: open the editor > Editor > Manage Export Templates > "
+          "Download and Install (or install the matching .tpz). Looked in: %s" % (ver, ", ".join(template_dirs(godot, ver))))
+    return 1
+
+
+def cmd_add(args):
+    args or die("usage: add <%s> [--name <preset>] [--path <file>]" % "|".join(PLATFORMS))
+    alias, rest = args[0].lower(), args[1:]
+    alias in PLATFORMS or die("unknown platform '%s' (%s)" % (alias, ", ".join(PLATFORMS)))
+    opts = {}
+    while rest:
+        k = rest.pop(0)
+        (k in ("--name", "--path") and rest) or die("unknown option '%s'" % k)
+        opts[k] = rest.pop(0)
+    if subprocess.run(["git", "config", "--get", "ack.projectSettings"], capture_output=True,
+                      text=True).stdout.strip() == "readonly":
+        die("project settings are read-only here (git config ack.projectSettings readonly); ask the user")
+    root, path = paths()
+    plat, ext, _ = PLATFORMS[alias]
+    name = opts.get("--name", plat)
+    default = "build/web/index.html" if alias == "web" else "build/%s/%s%s" % (alias, game_name(root), ext)
+    out = opts.get("--path", default)
+    os.path.isabs(out) and die("--path must be relative to the project (e.g. build/windows/game.exe)")
+    cfg = g.Cfg.load(path) if os.path.isfile(path) else g.Cfg("")
+    existing = presets(cfg)
+    any(n == name for _, n, _, _ in existing) and die("preset '%s' already exists (ack-export list)" % name)
+    sec = "preset.%d" % len(existing)
+    for key, val in (("name", g.quote(name)), ("platform", g.quote(plat)),
+                     ("runnable", "false" if any(pl == plat for _, _, pl, _ in existing) else "true"),
+                     ("advanced_options", "false"), ("dedicated_server", "false"), ("custom_features", '""'),
+                     ("export_filter", '"all_resources"'), ("include_filter", '""'), ("exclude_filter", '""'),
+                     ("export_path", g.quote(out)), ("patches", "PackedStringArray()"),
+                     ("encryption_include_filters", '""'), ("encryption_exclude_filters", '""'), ("seed", "0"),
+                     ("encrypt_pck", "false"), ("encrypt_directory", "false"), ("script_export_mode", "2")):
+        cfg.set(sec, key, val)
+    # Options not written here keep the platform defaults (Godot fills them on load).
+    opt = sec + ".options"
+    cfg.set(opt, "custom_template/debug", '""')
+    cfg.set(opt, "custom_template/release", '""')
+    if alias in ("windows", "linux"):
+        cfg.set(opt, "binary_format/embed_pck", "true")
+    if alias == "macos":  # required; the user replaces it with their own reverse-DNS id before publishing
+        cfg.set(opt, "application/bundle_identifier", g.quote("com.example." + re.sub(r"[^a-z0-9]+", "", game_name(root).lower())))
+    cfg.save(path)
+    print("ok  preset '%s' (%s) -> %s" % (name, plat, out))
+    if alias in ("macos", "android"):
+        proj = g.Cfg.load(os.path.join(root, "project.godot"))
+        if proj.get("rendering", "textures/vram_compression/import_etc2_astc") != "true":
+            proj.set("rendering", "textures/vram_compression/import_etc2_astc", "true")
+            proj.save(os.path.join(root, "project.godot"))
+            print("ok  project.godot: rendering/textures/vram_compression/import_etc2_astc=true (required by %s exports)" % plat)
+    if alias in ("macos", "android"):
+        print("note: %s builds need user steps (bundle id / package name, signing/notarization, Android SDK + keystore)" % plat)
+    return 0
+
+
+def ignored(root, out_abs):
+    top = g.git_top()
+    if not os.path.realpath(out_abs).startswith(os.path.realpath(top) + os.sep):
+        return True
+    r = subprocess.run(["git", "check-ignore", "-q", "--no-index", out_abs], cwd=top)
+    return r.returncode == 0
+
+
+def cmd_run(args):
+    args or die("usage: run <preset|all> [--debug] [--timeout <s>]")
+    target, rest = args[0], args[1:]
+    debug, timeout = "--debug" in rest, 900
+    if "--timeout" in rest:
+        i = rest.index("--timeout")
+        try:
+            timeout = int(rest[i + 1])
+        except (IndexError, ValueError):
+            die("--timeout needs seconds")
+    root, path = paths()
+    os.path.isfile(path) or die("no export_presets.cfg; add a preset first: ack-export add windows")
+    chosen = [p for p in presets(g.Cfg.load(path)) if target in ("all", p[1], str(p[0]))]
+    chosen or die("no preset '%s' (ack-export list)" % target)
+    godot = g.godot_bin()
+    if not godot:
+        print("SKIP ack-export: no Godot binary (set GODOT=/path/to/godot or git config ack.godot /path/to/godot)")
+        return 2
+    ver = godot_version(godot)
+    if ver and not any(os.path.isdir(d) for d in template_dirs(godot, ver)):
+        print("note: no export templates found for %s; the export will fail unless the preset uses a custom template "
+              "(ack-export templates)" % ver)
+    top = g.git_top()
+    os.makedirs(os.path.join(top, ".ack"), exist_ok=True)
+    failed = 0
+    for _, name, plat, out in chosen:
+        if not out:
+            print("FAIL ack-export %s: preset has no export_path" % name)
+            failed += 1
+            continue
+        out_abs = os.path.normpath(os.path.join(root, out))
+        if not ignored(root, out_abs):
+            print("FAIL ack-export %s: %s is not git-ignored; add `/build/` (or its folder) to .gitignore first" % (name, out))
+            failed += 1
+            continue
+        os.makedirs(os.path.dirname(out_abs), exist_ok=True)
+        # Without .gdignore Godot imports exported files (web icons, ...) as project assets on the next scan.
+        out_top = os.path.join(root, os.path.relpath(out_abs, root).replace(os.sep, "/").split("/")[0])
+        if os.path.isdir(out_top) and out_top != root and not os.path.exists(os.path.join(out_top, ".gdignore")):
+            open(os.path.join(out_top, ".gdignore"), "w").close()
+        cmd = [godot, "--headless", "--path", root, "--export-debug" if debug else "--export-release", name, out_abs]
+        log_path = os.path.join(top, ".ack", "export-%s.log" % re.sub(r"[^A-Za-z0-9_-]+", "_", name))
+        before = os.path.getmtime(out_abs) if os.path.exists(out_abs) else None
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            log, rc = r.stdout + r.stderr, r.returncode
+        except subprocess.TimeoutExpired:
+            log, rc = "TIMEOUT after %ds\n" % timeout, 124
+        with open(log_path, "w", encoding="utf-8") as f:
+            f.write("$ " + " ".join(cmd) + "\n" + log)
+        lines = log.splitlines()
+        errs = []
+        for i, l in enumerate(lines):
+            if ERR_RE.search(l):
+                errs.append(l.strip())
+                # Godot prints the reason of "configuration errors" on the following lines.
+                for nxt in lines[i + 1:i + 4]:
+                    if not nxt.strip() or nxt.lstrip().startswith(("at:", "ERROR")):
+                        break
+                    errs.append("  " + nxt.strip())
+        made = os.path.exists(out_abs) and os.path.getmtime(out_abs) != before
+        if rc == 0 and made:
+            size = os.path.getsize(out_abs) / 1048576.0
+            print("PASS ack-export %s (%s): %s, %.1f MB, exported, not play-tested" % (name, plat, out, size))
+        else:
+            failed += 1
+            print("FAIL ack-export %s (%s): exit %d%s; log %s" % (name, plat, rc, "" if made else ", no output file",
+                                                                    os.path.relpath(log_path, top)))
+            for e in errs[:10]:
+                print("  " + e)
+    return 1 if failed else 0
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(__doc__)
+        return 0 if argv else 2
+    cmds = {"list": cmd_list, "templates": cmd_templates, "add": cmd_add, "run": cmd_run}
+    cmd = cmds.get(argv[0]) or die("unknown command '%s' (see --help)" % argv[0], 2)
+    return cmd(argv[1:])
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

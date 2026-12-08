@@ -54,7 +54,7 @@ The files already exist from step 0. Edit them in place; never overwrite user co
 - Finish by confirming no `{{...}}` or instruction comment remains (grep for `{{`, `INSTRUCTIONS FOR THE AGENT`, `Populate from preflight`, and lines starting with a `<...>` template placeholder such as `<One paragraph` in `@ack/`; on a clean slate write what is true, e.g. "No scripts yet."). `.claude/ack/templates/plan.md.tmpl` is the format for future feature plans.
 
 ## 5. Constraints
-- Do not touch `project.godot`, `.godot/`, `*.import`, `*.uid`, `addons/`, or the kit directory.
+- Do not touch `project.godot`, `.godot/`, `*.import`, `*.uid`, `addons/`, or the kit directory (bootstrap changes no settings; later tasks use `ack-project-settings`).
 - Do not run the game or `@tool` code; the gate (`ack-godot-check`) is fine.
 - Do not merge or push; commit to the task branch only if the user agrees.
 
