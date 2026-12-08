@@ -7,7 +7,7 @@ import os
 import sys
 
 MARK = "/.claude/ack/hooks/"
-MATCHER = "Bash|Edit|Write|MultiEdit|NotebookEdit"
+MATCHER = "Bash|PowerShell|Edit|Write|MultiEdit|NotebookEdit"
 HOOKS = [
     {"type": "command", "command": 'python3 "$CLAUDE_PROJECT_DIR/.claude/ack/hooks/ack-git-guard.py"', "timeout": 10},
     {"type": "command", "command": 'python3 "$CLAUDE_PROJECT_DIR/.claude/ack/hooks/ack-asset-guard.py"', "timeout": 10},

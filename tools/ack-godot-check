@@ -53,7 +53,7 @@ def godot_bin():
 
 
 def plan_base():
-    r = subprocess.run([os.path.join(TOOLS, "ack-plan"), "base"], capture_output=True, text=True)
+    r = subprocess.run(g.tool_cmd(os.path.join(TOOLS, "ack-plan"), "base"), capture_output=True, text=True)
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else "develop"
 
 
